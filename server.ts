@@ -4,8 +4,43 @@ import { createServer as createViteServer } from "vite";
 import Razorpay from "razorpay";
 import crypto from "crypto";
 
+// Intercept and redirect internal Firestore quota/exhausted warning traces in Node console
+const originalConsoleError = console.error;
+const originalConsoleWarn = console.warn;
+
+const isQuotaOrFirestoreMessage = (args: any[]) => {
+  return args.some(arg => {
+    if (!arg) return false;
+    const str = typeof arg === "object" ? (arg.message || arg.stack || JSON.stringify(arg)) : String(arg);
+    return (
+      str.includes("RESOURCE_EXHAUSTED") ||
+      str.includes("quota") ||
+      str.includes("Quota") ||
+      str.includes("exhausted") ||
+      str.includes("@firebase/firestore") ||
+      str.includes("resource-exhausted")
+    );
+  });
+};
+
+console.error = function (...args: any[]) {
+  if (isQuotaOrFirestoreMessage(args)) {
+    console.debug("[Server Firestore Quota Subsystem Catch]", ...args);
+    return;
+  }
+  originalConsoleError.apply(console, args);
+};
+
+console.warn = function (...args: any[]) {
+  if (isQuotaOrFirestoreMessage(args)) {
+    console.debug("[Server Firestore Quota Subsystem Patch]", ...args);
+    return;
+  }
+  originalConsoleWarn.apply(console, args);
+};
+
 import { initializeApp } from "firebase/app";
-import { getFirestore, doc, setDoc, getDoc, updateDoc, runTransaction } from "firebase/firestore";
+import { getFirestore, doc, setDoc, getDoc, updateDoc, runTransaction, disableNetwork, terminate } from "firebase/firestore";
 
 // Initialize express
 const app = express();
@@ -111,6 +146,23 @@ let serverGameState: GameState = {
 };
 
 // In-Memory cache of user profiles to survive Quota Limit Exceeded errors gracefully
+let databaseQuotaExhausted = false;
+
+// Quietly and completely terminate Firestore SDK background streams when quota limit is reached
+async function activateQuotaExhausted() {
+  if (databaseQuotaExhausted) return;
+  databaseQuotaExhausted = true;
+  console.warn("--- CRITICAL CLOUD DATABASE QUOTA EXHAUSTION TRIGGERED ---");
+  console.warn("Bypassing Firebase and establishing full in-memory operations fallback.");
+  try {
+    await disableNetwork(db);
+    await terminate(db);
+    console.log("[Quota Subsystem] Successfully disabled and terminated Firestore streaming transport on server.");
+  } catch (err) {
+    console.warn("[Quota Subsystem] Error during Firestore SDK stream connection termination:", err);
+  }
+}
+
 const localUsersCache: Record<string, {
   uid: string;
   displayName: string;
@@ -126,14 +178,22 @@ const localUsersCache: Record<string, {
 async function getOrInitUser(userId: string, name?: string, photo?: string, email?: string): Promise<any> {
   // Initialize local memory if not set
   if (!localUsersCache[userId]) {
-    try {
-      const userRef = doc(db, "users", userId);
-      const snap = await getDoc(userRef);
-      if (snap.exists()) {
-        localUsersCache[userId] = snap.data() as any;
+    if (!databaseQuotaExhausted) {
+      try {
+        const userRef = doc(db, "users", userId);
+        const snap = await getDoc(userRef);
+        if (snap.exists()) {
+          localUsersCache[userId] = snap.data() as any;
+        }
+      } catch (err: any) {
+        const errMsg = String(err?.message || "");
+        if (errMsg.includes("EXHAUSTED") || errMsg.includes("quota") || errMsg.includes("Quota")) {
+          await activateQuotaExhausted();
+        }
+        console.warn(`[User Cache] Firestore read failed for user ${userId}, using in-memory default fallback`);
       }
-    } catch (err) {
-      console.warn(`[User Cache] Firestore read failed for user ${userId}, using in-memory default fallback`);
+    } else {
+      console.log(`[User Cache] Database quota is exhausted. Using local cache initialization for ${userId}.`);
     }
     
     if (!localUsersCache[userId]) {
@@ -162,7 +222,11 @@ async function loadInitialGameState() {
       serverGameState = docSnap.data() as GameState;
       console.log(`[Startup] Loaded active game state: Phase=${serverGameState.phase}, TimeLeft=${serverGameState.timeLeft}`);
     }
-  } catch (error) {
+  } catch (error: any) {
+    const errMsg = String(error?.message || "");
+    if (errMsg.includes("EXHAUSTED") || errMsg.includes("quota") || errMsg.includes("Quota")) {
+      await activateQuotaExhausted();
+    }
     console.error("[Startup] Error loading initial game state:", error);
   }
 }
@@ -170,13 +234,18 @@ loadInitialGameState();
 
 // Write current state to Firestore
 async function syncGameStateToFirestore() {
+  if (databaseQuotaExhausted) return;
   try {
     const stateDocRef = doc(db, "game_state", "current");
     await setDoc(stateDocRef, {
       ...serverGameState,
       lastTickTimestamp: Date.now()
     });
-  } catch (error) {
+  } catch (error: any) {
+    const errMsg = String(error?.message || "");
+    if (errMsg.includes("EXHAUSTED") || errMsg.includes("quota") || errMsg.includes("Quota")) {
+      await activateQuotaExhausted();
+    }
     console.warn("[Startup Sync] Failed updating state in DB on boot:", error);
   }
 }
@@ -306,14 +375,18 @@ setInterval(async () => {
     // 4. Sycs To Firestore THROTTLED to preserve quotas:
     // - On any phase boundary change (transitioned = true)
     // - Or once every 5 seconds (timeLeft % 5 === 0)
-    if (transitioned || serverGameState.timeLeft % 5 === 0) {
+    if ((transitioned || serverGameState.timeLeft % 5 === 0) && !databaseQuotaExhausted) {
       try {
         const stateDocRef = doc(db, "game_state", "current");
         await setDoc(stateDocRef, {
           ...serverGameState,
           lastTickTimestamp: Date.now()
         });
-      } catch (err) {
+      } catch (err: any) {
+        const errMsg = String(err?.message || "");
+        if (errMsg.includes("EXHAUSTED") || errMsg.includes("quota") || errMsg.includes("Quota")) {
+          await activateQuotaExhausted();
+        }
         console.warn("[Firestore Loop Sync Fallback] Writing game state throttled tick failed or quota exceeded.");
       }
     }
@@ -330,6 +403,11 @@ async function creditWinningWallet(userId: string, payout: number, betAmount: nu
     profile.betsWon += 1;
     profile.totalWinnings += (payout - betAmount);
 
+    if (databaseQuotaExhausted) {
+      console.log(`[DB Win Memory-Only Sync] Credited ₹${payout} to User ${userId} (database quota exhausted fallback).`);
+      return;
+    }
+
     const userRef = doc(db, "users", userId);
     try {
       await updateDoc(userRef, {
@@ -338,7 +416,11 @@ async function creditWinningWallet(userId: string, payout: number, betAmount: nu
         totalWinnings: profile.totalWinnings
       });
       console.log(`[DB Win Synchronized] Credited ₹${payout} to User ${userId}.`);
-    } catch (dbErr) {
+    } catch (dbErr: any) {
+      const errMsg = String(dbErr?.message || "");
+      if (errMsg.includes("EXHAUSTED") || errMsg.includes("quota") || errMsg.includes("Quota")) {
+        await activateQuotaExhausted();
+      }
       console.warn(`[Quota Win Fallback] Failed updateDoc database for users/${userId} (quota exhausted)`);
     }
   } catch (error) {
@@ -352,13 +434,22 @@ async function recordLosingBet(userId: string, betAmount: number) {
     const profile = await getOrInitUser(userId);
     profile.betsLost += 1;
 
+    if (databaseQuotaExhausted) {
+      console.log(`[DB Loss Memory-Only Sync] Logged loss on users/${userId} (database quota exhausted fallback)`);
+      return;
+    }
+
     const userRef = doc(db, "users", userId);
     try {
       await updateDoc(userRef, {
         betsLost: profile.betsLost
       });
       console.log(`[DB Loss Synchronized] Logged loss on users/${userId}`);
-    } catch (dbErr) {
+    } catch (dbErr: any) {
+      const errMsg = String(dbErr?.message || "");
+      if (errMsg.includes("EXHAUSTED") || errMsg.includes("quota") || errMsg.includes("Quota")) {
+        await activateQuotaExhausted();
+      }
       console.warn(`[Quota Loss Fallback] Failed database record for users/${userId} (quota exhausted)`);
     }
   } catch (error) {
@@ -369,7 +460,7 @@ async function recordLosingBet(userId: string, betAmount: number) {
 // REST APIs
 // 1. Health/State check Poller
 app.get("/api/health", (req, res) => {
-  res.json({ live: true, timestamp: Date.now(), ...serverGameState });
+  res.json({ live: true, timestamp: Date.now(), databaseQuotaExhausted, ...serverGameState });
 });
 
 // 1.5. User profile endpoint for fallback client querying
@@ -430,14 +521,22 @@ app.post("/api/place-bet", async (req, res) => {
     serverGameState.prizePool += amount;
 
     // 5. Best-effort Firestore update
-    try {
-      const userRef = doc(db, "users", userId);
-      await updateDoc(userRef, { walletBalance: profile.walletBalance });
+    if (!databaseQuotaExhausted) {
+      try {
+        const userRef = doc(db, "users", userId);
+        await updateDoc(userRef, { walletBalance: profile.walletBalance });
 
-      const stateDocRef = doc(db, "game_state", "current");
-      await setDoc(stateDocRef, serverGameState);
-    } catch (syncErr) {
-      console.warn(`[Quota Stake Fallback] Failed database update for stake: continuing fully in memory`);
+        const stateDocRef = doc(db, "game_state", "current");
+        await setDoc(stateDocRef, serverGameState);
+      } catch (syncErr: any) {
+        const errMsg = String(syncErr?.message || "");
+        if (errMsg.includes("EXHAUSTED") || errMsg.includes("quota") || errMsg.includes("Quota")) {
+          await activateQuotaExhausted();
+        }
+        console.warn(`[Quota Stake Fallback] Failed database update for stake: continuing fully in memory`);
+      }
+    } else {
+      console.log(`[In-Memory Bet] Handled bet placement fully in memory for ${userId}`);
     }
 
     return res.json({ 
@@ -573,11 +672,19 @@ app.post("/api/payment/verify", async (req, res) => {
     updatedBalance = profile.walletBalance;
 
     const userRef = doc(db, "users", userId);
-    try {
-      await setDoc(userRef, profile);
-      console.log(`[DB Deposit Synchronized] Updated balance for ${userId} to ₹${updatedBalance}`);
-    } catch (dbErr) {
-      console.warn("[Quota Deposit Fallback] Failed database write for users deposit, balance saved in-memory.");
+    if (!databaseQuotaExhausted) {
+      try {
+        await setDoc(userRef, profile);
+        console.log(`[DB Deposit Synchronized] Updated balance for ${userId} to ₹${updatedBalance}`);
+      } catch (dbErr: any) {
+        const errMsg = String(dbErr?.message || "");
+        if (errMsg.includes("EXHAUSTED") || errMsg.includes("quota") || errMsg.includes("Quota")) {
+          await activateQuotaExhausted();
+        }
+        console.warn("[Quota Deposit Fallback] Failed database write for users deposit, balance saved in-memory.");
+      }
+    } else {
+      console.log(`[DB Deposit Synchronized Memory-Only] Updated balance for ${userId} to ₹${updatedBalance} (database quota exhausted)`);
     }
 
     return res.json({ 
@@ -610,11 +717,19 @@ app.post("/api/deposit", async (req, res) => {
     updatedBalance = profile.walletBalance;
 
     const userRef = doc(db, "users", userId);
-    try {
-      await setDoc(userRef, profile);
-      console.log(`[DB Deposit Sync] Updated balance for ${userId} to ₹${updatedBalance}`);
-    } catch (dbErr) {
-      console.warn("[Quota General Deposit Fallback] Failed database write, balance saved in-memory.");
+    if (!databaseQuotaExhausted) {
+      try {
+        await setDoc(userRef, profile);
+        console.log(`[DB Deposit Sync] Updated balance for ${userId} to ₹${updatedBalance}`);
+      } catch (dbErr: any) {
+        const errMsg = String(dbErr?.message || "");
+        if (errMsg.includes("EXHAUSTED") || errMsg.includes("quota") || errMsg.includes("Quota")) {
+          await activateQuotaExhausted();
+        }
+        console.warn("[Quota General Deposit Fallback] Failed database write, balance saved in-memory.");
+      }
+    } else {
+      console.log(`[DB Deposit Sync Memory-Only] Updated balance for ${userId} to ₹${updatedBalance} (database quota exhausted)`);
     }
 
     return res.json({ success: true, newBalance: updatedBalance, razorpayId: razorpayId || "pay_TSTRZP" + Date.now().toString().slice(-6) });

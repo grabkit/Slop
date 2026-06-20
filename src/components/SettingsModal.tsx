@@ -6,25 +6,15 @@ import {
   User, 
   Volume2, 
   VolumeX, 
-  Shield, 
   Coins, 
   Mail, 
-  Check, 
-  Sparkles, 
-  Info,
-  Gamepad2,
-  Cpu,
-  Zap,
-  Activity,
-  Award,
-  CircleDot,
-  Server,
-  Sliders,
-  SlidersHorizontal,
-  Bell,
-  Eye,
-  Lock,
-  Compass
+  HelpCircle, 
+  Info, 
+  ShieldCheck, 
+  FileText, 
+  ChevronRight, 
+  ArrowLeft,
+  Shield
 } from "lucide-react";
 
 interface SettingsModalProps {
@@ -50,20 +40,14 @@ export default function SettingsModal({
   setSoundEnabled,
   onLogout,
 }: SettingsModalProps) {
-  const [activeTab, setActiveTab] = useState<"PROFILE" | "PREFERENCES" | "CALIBRATION">("PROFILE");
-  
-  // Interactive mock settings state to provide high fidelity feedback to the player
-  const [graphicsQuality, setGraphicsQuality] = useState<"ULTRA" | "HIGH" | "LOW">("ULTRA");
-  const [lagComp, setLagComp] = useState(true);
-  const [fpsMeter, setFpsMeter] = useState(false);
-  const [autoClaim, setAutoClaim] = useState(true);
-  const [serverRegion, setServerRegion] = useState("IN-MUMBAI-1");
-  const [latencyOffset, setLatencyOffset] = useState<number>(0);
-  const [synthesizerPitch, setSynthesizerPitch] = useState<"BASS" | "BELL" | "DIGITAL">("BELL");
-  const [rumbleStrength, setRumbleStrength] = useState<"HIGH" | "MEDIUM" | "OFF">("MEDIUM");
-  const [twoFactorAuth, setTwoFactorAuth] = useState(true);
+  const [subView, setSubView] = useState<"NONE" | "HELP" | "ABOUT" | "PRIVACY" | "TERMS">("NONE");
 
   if (!isOpen) return null;
+
+  const handleClose = () => {
+    setSubView("NONE");
+    onClose();
+  };
 
   return (
     <AnimatePresence>
@@ -72,437 +56,295 @@ export default function SettingsModal({
           initial={{ opacity: 0, scale: 0.95, y: 15 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
           exit={{ opacity: 0, scale: 0.95, y: 15 }}
-          className="bg-[#0b0c16] w-full max-w-lg border border-[#1e203c] rounded-3xl overflow-hidden glow-purple relative"
+          className="bg-[#0b0c16] w-full max-w-md border border-[#1e203c] rounded-3xl overflow-hidden shadow-2xl relative"
         >
           {/* Header */}
           <div className="p-5 border-b border-[#1e203c] flex items-center justify-between bg-[#101222]/80">
             <div className="flex items-center gap-2.5">
-              <div className="p-2 bg-brand-purple/10 text-brand-purple rounded-xl border border-brand-purple/25 animate-pulse">
-                <User className="w-5 h-5" />
-              </div>
-              <div>
-                <h3 className="font-semibold text-white tracking-tight">Arena Account Profile</h3>
-                <span className="text-[10px] text-brand-purple font-mono uppercase tracking-wider font-extrabold flex items-center gap-1">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 inline-block animate-pulse" />
-                  Live Tournaments Profile • Active
-                </span>
-              </div>
+              {subView !== "NONE" ? (
+                <button
+                  onClick={() => setSubView("NONE")}
+                  className="p-1.5 rounded-lg text-indigo-400 hover:text-white bg-indigo-500/10 hover:bg-brand-purple border border-indigo-500/20 cursor-pointer transition-all flex items-center gap-1 text-[11px] font-mono font-bold"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  Back
+                </button>
+              ) : (
+                <div className="flex items-center gap-2">
+                  <div className="p-2 bg-brand-purple/10 text-brand-purple rounded-xl border border-brand-purple/25">
+                    <User className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className="font-semibold text-white tracking-tight text-sm">Arena Account Profile</h3>
+                    <span className="text-[9px] text-[#71739c] font-mono uppercase tracking-wider font-extrabold flex items-center gap-1 mt-0.5">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 inline-block animate-pulse" />
+                      Live Tournaments Active
+                    </span>
+                  </div>
+                </div>
+              )}
             </div>
+            
             <button
-              onClick={onClose}
-              className="p-1 px-2.5 rounded-lg text-slate-400 hover:text-white bg-slate-800/10 hover:bg-slate-800 border border-slate-700/50 cursor-pointer transition-all"
+              onClick={handleClose}
+              className="p-1 px-2.5 rounded-lg text-slate-400 hover:text-white bg-slate-800/15 hover:bg-slate-800 border border-slate-700/50 cursor-pointer transition-all"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
 
-          {/* Sub Header Tab bar */}
-          <div className="flex border-b border-[#111327] bg-[#07080f] p-1.5 gap-1 shadow-inner">
-            <button
-              onClick={() => setActiveTab("PROFILE")}
-              className={`flex-1 py-1.5 rounded-xl font-bold text-xs tracking-wide transition-all uppercase font-mono ${
-                activeTab === "PROFILE"
-                  ? "bg-brand-purple text-white shadow-md shadow-brand-purple/10 border border-brand-purple/20"
-                  : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              Profile Overview
-            </button>
-            <button
-              onClick={() => setActiveTab("PREFERENCES")}
-              className={`flex-1 py-1.5 rounded-xl font-bold text-xs tracking-wide transition-all uppercase font-mono ${
-                activeTab === "PREFERENCES"
-                  ? "bg-brand-purple text-white shadow-md shadow-brand-purple/10 border border-brand-purple/20"
-                  : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              Preferences
-            </button>
-            <button
-              onClick={() => setActiveTab("CALIBRATION")}
-              className={`flex-1 py-1.5 rounded-xl font-bold text-xs tracking-wide transition-all uppercase font-mono ${
-                activeTab === "CALIBRATION"
-                  ? "bg-brand-purple text-white shadow-md shadow-brand-purple/10 border border-brand-purple/20"
-                  : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              Calibration
-            </button>
-          </div>
-
           {/* Body Content */}
-          <div className="p-5 max-h-[70vh] overflow-y-auto custom-scrollbar space-y-4">
-            {activeTab === "PROFILE" && (
-              <div className="space-y-4">
+          <div className="p-5 overflow-y-auto max-h-[70vh] custom-scrollbar space-y-4">
+            {subView === "NONE" ? (
+              <div className="space-y-5 animate-in fade-in duration-200">
+                
                 {/* Profile detail card */}
                 <div className="flex flex-col items-center bg-[#101222]/80 border border-[#1e203c] rounded-2xl p-5 text-center relative overflow-hidden">
-                  <div className="absolute top-0 right-0 p-2 opacity-5">
-                    <Sparkles className="w-24 h-24 text-brand-purple" />
-                  </div>
-
-                  <div className="relative group mb-3">
-                    <div className="absolute -inset-0.5 bg-gradient-to-r from-brand-purple to-brand-accent rounded-full blur opacity-75 group-hover:opacity-100 transition duration-1000 group-hover:duration-200 animate-tilt"></div>
+                  <div className="relative mb-3">
+                    <div className="absolute -inset-0.5 bg-gradient-to-r from-brand-purple to-indigo-500 rounded-full blur opacity-50"></div>
                     <img
-                      src={photoURL}
+                      src={photoURL || "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=150&q=80"}
                       alt={displayName}
                       className="relative w-16 h-16 rounded-full border-2 border-brand-purple shrink-0 object-cover"
                     />
                   </div>
 
-                  <h4 className="font-extrabold text-white text-lg font-sans tracking-tight">{displayName}</h4>
+                  <h4 className="font-bold text-white text-base font-sans tracking-tight">{displayName}</h4>
                   
-                  <div className="flex items-center gap-1 text-xs text-[#71739c] font-mono mt-1">
-                    <Mail className="w-3.5 h-3.5 text-[#8b5cf6]/70" />
-                    <span>{email || "madduripremson@gmail.com"}</span>
+                  <div className="flex items-center gap-1.5 text-[11px] text-[#71739c] font-mono mt-1 bg-[#0b0c16] px-3 py-1 rounded-full border border-slate-800/50">
+                    <Mail className="w-3 h-3 text-indigo-400" />
+                    <span>{email || "guest@sloparena.com"}</span>
                   </div>
 
-                  {/* Info list */}
-                  <div className="w-full grid grid-cols-2 gap-2.5 mt-5 pt-4 border-t border-[#1e203c]">
-                    <div className="bg-[#07080f] rounded-xl p-3 text-left border border-[#14162e]">
-                      <span className="block text-[9px] text-[#71739c] font-mono uppercase font-bold tracking-wider mb-1">Available Wallet</span>
-                      <div className="flex items-center gap-1 text-emerald-400">
-                        <Coins className="w-4 h-4" />
-                        <span className="font-mono font-black text-sm">₹{walletBalance.toLocaleString("en-IN")}</span>
+                  {/* Available Balance Row */}
+                  <div className="w-full mt-4 pt-3 border-t border-[#1e203c] flex items-center justify-between">
+                    <span className="text-[10px] text-[#71739c] font-mono uppercase font-bold tracking-wider">Available Wallet</span>
+                    <div className="flex items-center gap-1 text-emerald-400 bg-emerald-950/20 px-3 py-1 rounded-full border border-emerald-500/20">
+                      <Coins className="w-3.5 h-3.5" />
+                      <span className="font-mono font-black text-xs">₹{walletBalance.toLocaleString("en-IN")}</span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Simplified Lists stacked One-by-One */}
+                <div className="space-y-2">
+                  <span className="text-[9px] text-[#71739c] font-mono uppercase tracking-wider font-extrabold px-1">Game Options</span>
+                  
+                  <div className="bg-[#101222]/60 border border-[#1e203c] rounded-2xl divide-y divide-[#1c1e3a] overflow-hidden">
+                    {/* Audio Synthesizer */}
+                    <div className="p-3.5 flex items-center justify-between hover:bg-[#101222]/90 transition">
+                      <div className="flex items-center gap-3">
+                        <div className="p-2 bg-[#07080f] border border-[#1e203c] rounded-lg text-slate-300">
+                          {soundEnabled ? <Volume2 className="w-4 h-4 text-emerald-400" /> : <VolumeX className="w-4 h-4 text-rose-400" />}
+                        </div>
+                        <div>
+                          <h4 className="font-semibold text-xs text-white">Audio Synthesizer</h4>
+                          <p className="text-[9px] text-[#71739c] font-mono mt-0.5">Sound Match FX Feedback</p>
+                        </div>
                       </div>
+                      <button
+                        onClick={() => setSoundEnabled(!soundEnabled)}
+                        className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                          soundEnabled ? "bg-brand-purple" : "bg-[#1d1f3d]"
+                        }`}
+                      >
+                        <span
+                          className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
+                            soundEnabled ? "translate-x-4" : "translate-x-0"
+                          }`}
+                        />
+                      </button>
                     </div>
-                    <div className="bg-[#07080f] rounded-xl p-3 text-left border border-[#14162e]">
-                      <span className="block text-[9px] text-[#71739c] font-mono uppercase font-bold tracking-wider mb-1">Status Class</span>
-                      <div className="flex items-center gap-1.5 text-brand-purple">
-                        <Gamepad2 className="w-4 h-4" />
-                        <span className="font-mono font-black text-sm">PRO GRINDER</span>
+
+                    {/* Help Option */}
+                    <button
+                      onClick={() => setSubView("HELP")}
+                      className="w-full p-3.5 flex items-center justify-between hover:bg-[#101222]/90 active:bg-slate-800/20 text-left transition"
+                    >
+                      <div className="flex items-center gap-3">
+                        <div className="p-2 bg-[#07080f] border border-[#1e203c] rounded-lg text-indigo-400">
+                          <HelpCircle className="w-4 h-4" />
+                        </div>
+                        <div>
+                          <h4 className="font-semibold text-xs text-slate-200">Help & How to Play</h4>
+                          <p className="text-[9px] text-[#71739c] font-mono mt-0.5">Rules of matching and multipliers</p>
+                        </div>
                       </div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Additional Stats Section for Elite look */}
-                <div className="bg-[#101222]/80 border border-[#1e203c] rounded-2xl p-4 space-y-3">
-                  <h5 className="text-[10px] text-slate-400 font-mono tracking-widest uppercase font-bold flex items-center gap-1.5 border-b border-[#1c1e38] pb-2">
-                    <Award className="w-3.5 h-3.5 text-yellow-500" /> Leaderboard Credentials
-                  </h5>
-                  <div className="grid grid-cols-3 gap-2">
-                    <div className="bg-[#07080f] rounded-xl p-2.5 text-center border border-[#14162e]">
-                      <span className="block text-[9px] text-[#71739c] font-mono">GLOBAL RANK</span>
-                      <span className="font-mono text-white text-sm font-black">#218</span>
-                    </div>
-                    <div className="bg-[#07080f] rounded-xl p-2.5 text-center border border-[#14162e]">
-                      <span className="block text-[9px] text-[#71739c] font-mono">CONTESTS</span>
-                      <span className="font-mono text-white text-sm font-black">42</span>
-                    </div>
-                    <div className="bg-[#07080f] rounded-xl p-2.5 text-center border border-[#14162e]">
-                      <span className="block text-[9px] text-[#71739c] font-mono">WIN PROBABILITY</span>
-                      <span className="font-mono text-emerald-400 text-sm font-black">61.4%</span>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Matchmaking Platform Region Info Box */}
-                <div className="bg-[#101222]/85 border border-[#1a1c38] p-4 rounded-2xl space-y-3">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <Server className="w-4 h-4 text-emerald-400" />
-                      <span className="text-xs text-white font-semibold">Active Match Region</span>
-                    </div>
-                    <span className="text-[10px] bg-emerald-950/40 text-emerald-400 border border-emerald-500/20 px-2 py-0.5 rounded-lg font-mono">
-                      CONNECTIVITY: OPTIMAL
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-2 gap-2">
-                    <button 
-                      onClick={() => setServerRegion("IN-MUMBAI-1")}
-                      className={`p-2 rounded-xl text-left border text-xs transition-all ${
-                        serverRegion === "IN-MUMBAI-1" 
-                          ? "bg-brand-purple/10 border-brand-purple text-white font-semibold" 
-                          : "bg-[#07080f] border-slate-800 text-slate-400 hover:text-slate-200"
-                      }`}
-                    >
-                      <h6 className="font-bold text-[10px] uppercase font-mono">Mumbai Edge (Default)</h6>
-                      <p className="text-[9px] text-slate-500 font-mono mt-0.5">Ping: 17ms ~ 22ms</p>
+                      <ChevronRight className="w-4 h-4 text-[#71739c]" />
                     </button>
-                    <button 
-                      onClick={() => setServerRegion("IN-BANGALORE-2")}
-                      className={`p-2 rounded-xl text-left border text-xs transition-all ${
-                        serverRegion === "IN-BANGALORE-2" 
-                          ? "bg-brand-purple/10 border-brand-purple text-white font-semibold" 
-                          : "bg-[#07080f] border-slate-800 text-slate-400 hover:text-slate-200"
-                      }`}
+
+                    {/* About Option */}
+                    <button
+                      onClick={() => setSubView("ABOUT")}
+                      className="w-full p-3.5 flex items-center justify-between hover:bg-[#101222]/90 active:bg-slate-800/20 text-left transition relative"
                     >
-                      <h6 className="font-bold text-[10px] uppercase font-mono">Bangalore South</h6>
-                      <p className="text-[9px] text-slate-500 font-mono mt-0.5">Ping: 26ms ~ 31ms</p>
+                      <div className="flex items-center gap-3">
+                        <div className="p-2 bg-[#07080f] border border-[#1e203c] rounded-lg text-rose-400">
+                          <Info className="w-4 h-4" />
+                        </div>
+                        <div>
+                          <h4 className="font-semibold text-xs text-slate-200">About Arena</h4>
+                          <p className="text-[9px] text-[#71739c] font-mono mt-0.5">Contest system and architecture</p>
+                        </div>
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-[#71739c]" />
+                    </button>
+
+                    {/* Privacy Policy */}
+                    <button
+                      onClick={() => setSubView("PRIVACY")}
+                      className="w-full p-3.5 flex items-center justify-between hover:bg-[#101222]/90 active:bg-slate-800/20 text-left transition relative"
+                    >
+                      <div className="flex items-center gap-3">
+                        <div className="p-2 bg-[#07080f] border border-[#1e203c] rounded-lg text-emerald-400">
+                          <ShieldCheck className="w-4 h-4" />
+                        </div>
+                        <div>
+                          <h4 className="font-semibold text-xs text-slate-200">Privacy Policy</h4>
+                          <p className="text-[9px] text-[#71739c] font-mono mt-0.5">Identity securement and encryption</p>
+                        </div>
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-[#71739c]" />
+                    </button>
+
+                    {/* Terms & Conditions */}
+                    <button
+                      onClick={() => setSubView("TERMS")}
+                      className="w-full p-3.5 flex items-center justify-between hover:bg-[#101222]/90 active:bg-slate-800/20 text-left transition relative"
+                    >
+                      <div className="flex items-center gap-3">
+                        <div className="p-2 bg-[#07080f] border border-[#1e203c] rounded-lg text-amber-400">
+                          <FileText className="w-4 h-4" />
+                        </div>
+                        <div>
+                          <h4 className="font-semibold text-xs text-slate-200">Terms & Conditions</h4>
+                          <p className="text-[9px] text-[#71739c] font-mono mt-0.5">Rules & regulatory age constraints</p>
+                        </div>
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-[#71739c]" />
                     </button>
                   </div>
                 </div>
 
-                <div className="bg-brand-purple/5 border border-brand-purple/15 p-3.5 rounded-2xl flex items-start gap-2.5">
-                  <Shield className="w-4 h-4 text-brand-purple shrink-0 mt-0.5 animate-pulse" />
-                  <p className="text-[11px] text-[#71739c] leading-normal font-mono">
-                    Session secured under SSL TLS 1.3 encryption protocols. Funds transactions handled with RBI compliant payment gateways.
+                {/* Trust Signer */}
+                <div className="bg-[#101222]/40 border border-[#1e203c]/60 p-3 rounded-xl flex items-start gap-2">
+                  <Shield className="w-3.5 h-3.5 text-indigo-400 shrink-0 mt-0.5" />
+                  <p className="text-[10px] text-[#71739c] leading-normal font-mono">
+                    Transactions are safe and completely SSL-secured; verified under RBI guidelines.
                   </p>
                 </div>
+
+                {/* Logout option at the bottom */}
+                <div className="pt-2 border-t border-[#1e203c]/80">
+                  <button
+                    onClick={onLogout}
+                    className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl font-bold bg-rose-500/10 hover:bg-rose-500 hover:text-white text-rose-400 border border-rose-500/20 transition-all duration-200 cursor-pointer text-xs"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    Logout Account
+                  </button>
+                </div>
+
               </div>
-            )}
-
-            {activeTab === "PREFERENCES" && (
-              <div className="space-y-4">
-                <div className="bg-[#101222]/80 border border-[#1e203c] rounded-2xl p-4 space-y-4">
-                  
-                  {/* Sound Toggle */}
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-3">
-                      <div className="p-2 bg-[#07080f] border border-[#14162e] rounded-xl text-slate-300">
-                        {soundEnabled ? <Volume2 className="w-4 h-4 text-emerald-400" /> : <VolumeX className="w-4 h-4 text-rose-400" />}
-                      </div>
-                      <div>
-                        <h4 className="font-semibold text-xs text-white">Audio Synthesizer</h4>
-                        <p className="text-[10px] text-[#71739c]">Circle matching tick & error buzz feedback</p>
-                      </div>
+            ) : (
+              /* Collapsible/Detail Inner Sub-Views */
+              <div className="space-y-4 font-mono select-text text-left animate-in fade-in slide-in-from-bottom-2 duration-200">
+                {subView === "HELP" && (
+                  <div className="space-y-4">
+                    <div className="flex items-center gap-2 text-indigo-400 font-bold text-xs pb-1 border-b border-[#1c1e3a]">
+                      <HelpCircle className="w-4 h-4" />
+                      HOW TO PLAY SLOP ARENA
                     </div>
-                    <button
-                      onClick={() => setSoundEnabled(!soundEnabled)}
-                      className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                        soundEnabled ? "bg-brand-purple" : "bg-[#1d1f3d]"
-                      }`}
-                    >
-                      <span
-                        className={`pointer-events-none inline-block h-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
-                          soundEnabled ? "translate-x-4" : "translate-x-0"
-                        }`}
-                      />
-                    </button>
-                  </div>
-
-                  {/* Pitch Audio Frequency Customizer */}
-                  {soundEnabled && (
-                    <div className="pl-12 space-y-2 border-l border-[#1c1e38] py-1">
-                      <span className="block text-[9px] text-[#71739c] font-mono uppercase font-bold tracking-wider">AUDIO SYNTH FREQUENCY</span>
-                      <div className="grid grid-cols-3 gap-1 bg-[#07080f] p-1 rounded-lg border border-[#14162e]">
-                        {(["BASS", "BELL", "DIGITAL"] as const).map((pitch) => (
-                          <button
-                            key={pitch}
-                            onClick={() => setSynthesizerPitch(pitch)}
-                            className={`py-1 text-[9px] font-mono rounded-md transition-all ${
-                              synthesizerPitch === pitch
-                                ? "bg-brand-purple/20 border border-brand-purple/40 text-brand-purple font-extrabold"
-                                : "text-slate-400 hover:text-slate-200"
-                            }`}
-                          >
-                            {pitch === "BASS" && "80Hz (Bass)"}
-                            {pitch === "BELL" && "440Hz (Bell)"}
-                            {pitch === "DIGITAL" && "880Hz (Beep)"}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Graphics quality slider/selector */}
-                  <div className="border-t border-[#1a1c38] pt-4 space-y-2">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-3">
-                        <div className="p-2 bg-[#07080f] border border-[#14162e] rounded-xl text-slate-400">
-                          <Cpu className="w-4 h-4 text-brand-purple" />
-                        </div>
-                        <div>
-                          <h4 className="font-semibold text-xs text-white">Rendering Quality</h4>
-                          <p className="text-[10px] text-[#71739c]">Sets ring outline stroke anti-aliasing strength</p>
-                        </div>
-                      </div>
-                    </div>
-                    <div className="grid grid-cols-3 gap-1 bg-[#07080f] p-1 rounded-xl border border-[#14162e]">
-                      {(["ULTRA", "HIGH", "LOW"] as const).map((level) => (
-                        <button
-                          key={level}
-                          onClick={() => setGraphicsQuality(level)}
-                          className={`py-1 text-[9px] font-mono rounded-lg transition-all ${
-                            graphicsQuality === level
-                              ? "bg-brand-purple text-white font-extrabold shadow shadow-brand-purple/20"
-                              : "text-slate-400 hover:text-slate-200"
-                          }`}
-                        >
-                          {level}
-                        </button>
-                      ))}
+                    <div className="text-slate-300 text-xs leading-relaxed space-y-3 font-sans">
+                      <p>
+                        <strong>1. Wallet Setup:</strong> Add funds to your game wallet via the secure Razorpay payment drawer.
+                      </p>
+                      <p>
+                        <strong>2. Enter Prediction:</strong> Submit your prediction bet during the active <span className="text-indigo-400 font-bold font-mono">BETTING PHASE</span>. This licenses you to join the bracket.
+                      </p>
+                      <p>
+                        <strong>3. Rapid Tapping:</strong> As soon as the match starts, tap the click sphere aggressively! Each click increments your alignment match count.
+                      </p>
+                      <p>
+                        <strong>4. Top 50% Win Rules:</strong> The bracket keeps ranks of all players in real-time. If you finish in the top 50% of the scores when the countdown timer hits zero, <span className="text-emerald-400 font-bold">you immediately double (2.0x) your wager amount!</span> Players in the lower 50% are eliminated and get 0x.
+                      </p>
+                      <p className="text-[11px] text-[#71739c]">
+                        Winnings are finalized on the game block ledger immediately and loaded in INR currency.
+                      </p>
                     </div>
                   </div>
+                )}
 
-                  {/* Match screen rumbling controller */}
-                  <div className="border-t border-[#1a1c38] pt-4 space-y-2">
-                    <div className="flex items-center justify-between font-sans">
-                      <div className="flex items-center gap-3">
-                        <div className="p-2 bg-[#07080f] border border-[#14162e] rounded-xl text-slate-400">
-                          <SlidersHorizontal className="w-4 h-4 text-indigo-400" />
-                        </div>
-                        <div>
-                          <h4 className="font-semibold text-xs text-white">Screen Match Shake</h4>
-                          <p className="text-[10px] text-[#71739c]">Active camera shake intensity on alignments</p>
-                        </div>
-                      </div>
+                {subView === "ABOUT" && (
+                  <div className="space-y-4">
+                    <div className="flex items-center gap-2 text-rose-400 font-bold text-xs pb-1 border-b border-[#1c1e3a]">
+                      <Info className="w-4 h-4" />
+                      ABOUT THE APPLICATION
                     </div>
-                    <div className="grid grid-cols-3 gap-1 bg-[#07080f] p-1 rounded-xl border border-[#14162e]">
-                      {(["HIGH", "MEDIUM", "OFF"] as const).map((strength) => (
-                        <button
-                          key={strength}
-                          onClick={() => setRumbleStrength(strength)}
-                          className={`py-1 text-[9px] font-mono rounded-lg transition-all ${
-                            rumbleStrength === strength
-                              ? "bg-brand-purple text-white font-extrabold"
-                              : "text-slate-400 hover:text-slate-200"
-                          }`}
-                        >
-                          {strength}
-                        </button>
-                      ))}
+                    <div className="text-slate-300 text-xs leading-relaxed space-y-3 font-sans">
+                      <p>
+                        <strong>Arena v2.5.0 (Beta)</strong>
+                      </p>
+                      <p>
+                        Arena is a real-time, ultra-low latency multiplayer competitive clicker game built on responsive server-side Node pools and real-time state listeners.
+                      </p>
+                      <p>
+                        Designed with modern UX conventions, featuring dual memory-persistence sync fallbacks, fluid spring micro-interactions, robust audio synthesizer generators, and live bot bracket fill engines to guarantee full-force tourneys 24 hours a day.
+                      </p>
                     </div>
                   </div>
+                )}
 
-                  {/* 2-Factor Authentication Secure Opt-in */}
-                  <div className="flex items-center justify-between border-t border-[#1a1c38] pt-4 font-sans">
-                    <div className="flex items-center gap-3">
-                      <div className="p-2 bg-[#07080f] border border-[#14162e] rounded-xl text-slate-400">
-                        <Lock className="w-4 h-4 text-emerald-400" />
-                      </div>
-                      <div>
-                        <h4 className="font-semibold text-xs text-white">2FA Payout Security</h4>
-                        <p className="text-[10px] text-[#71739c]">Ask OTP trigger validation before transfer wins</p>
-                      </div>
+                {subView === "PRIVACY" && (
+                  <div className="space-y-4">
+                    <div className="flex items-center gap-2 text-emerald-400 font-bold text-xs pb-1 border-b border-[#1c1e3a]">
+                      <ShieldCheck className="w-4 h-4" />
+                      PRIVACY POLICY
                     </div>
-                    <button
-                      onClick={() => setTwoFactorAuth(!twoFactorAuth)}
-                      className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                        twoFactorAuth ? "bg-brand-purple" : "bg-[#1d1f3d]"
-                      }`}
-                    >
-                      <span
-                        className={`pointer-events-none inline-block h-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
-                          twoFactorAuth ? "translate-x-4" : "translate-x-0"
-                        }`}
-                      />
-                    </button>
+                    <div className="text-slate-300 text-xs leading-relaxed space-y-3 font-sans">
+                      <p>
+                        We hold your information to absolute secure standards:
+                      </p>
+                      <ul className="list-disc pl-5 space-y-2 text-slate-400 text-[11px]">
+                        <li>Your social account name, email, and photoURL are verified using safe OAuth and stored locally to present your player ranking card inside multiplayer screens.</li>
+                        <li>All financial ledger records, transaction sequences, and balance increments are handled with SSL-encrypted backends and are never exposed dynamically in browser client consoles.</li>
+                        <li>We do not sell, track, trade, or distribute your identity or activities to third-party advertising companies.</li>
+                      </ul>
+                    </div>
                   </div>
+                )}
 
-                  {/* Auto Claim prize money */}
-                  <div className="flex items-center justify-between border-t border-[#1a1c38] pt-4 font-sans">
-                    <div className="flex items-center gap-3">
-                      <div className="p-2 bg-[#07080f] border border-[#14162e] rounded-xl text-slate-400">
-                        <CircleDot className="w-4 h-4 text-brand-purple" />
-                      </div>
-                      <div>
-                        <h4 className="font-semibold text-xs text-white">Auto-Claim Rewards</h4>
-                        <p className="text-[10px] text-[#71739c]">Payout instantly straight to account ledger</p>
-                      </div>
+                {subView === "TERMS" && (
+                  <div className="space-y-4">
+                    <div className="flex items-center gap-2 text-amber-400 font-bold text-xs pb-1 border-b border-[#1c1e3a]">
+                      <FileText className="w-4 h-4" />
+                      TERMS & CONDITIONS
                     </div>
-                    <button
-                      onClick={() => setAutoClaim(!autoClaim)}
-                      className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                        autoClaim ? "bg-brand-purple" : "bg-[#1d1f3d]"
-                      }`}
-                    >
-                      <span
-                        className={`pointer-events-none inline-block h-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
-                          autoClaim ? "translate-x-4" : "translate-x-0"
-                        }`}
-                      />
-                    </button>
+                    <div className="text-slate-300 text-xs leading-relaxed space-y-3 font-sans">
+                      <p>
+                        Please read the following guidelines very carefully:
+                      </p>
+                      <ul className="list-disc pl-5 space-y-2 text-slate-400 text-[11px]">
+                        <li>You must be at least 18 years of age to participate in active cash-pool matches. If you reside in jurisdictions restricting financial prediction games, you are forbidden to deposit coins.</li>
+                        <li>Wagers submitted in active tournament rooms represent final transactions on the matching server engine and cannot be cancelled or adjusted during the match run.</li>
+                        <li>In case of network disconnections, your currently active match count is maintained locally and uploaded, but absolute server ticks run authoritatively to prevent packet injections or macro hacks.</li>
+                      </ul>
+                    </div>
                   </div>
+                )}
+
+                {/* Sub View Back button */}
+                <div className="pt-3 border-t border-[#1e203c]/60">
+                  <button
+                    onClick={() => setSubView("NONE")}
+                    className="w-full flex items-center justify-center gap-1.5 py-2 px-4 rounded-xl font-bold bg-[#101222] hover:bg-slate-800 text-indigo-400 border border-indigo-500/10 hover:border-indigo-500/30 transition-all text-xs"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    Back to Profile List
+                  </button>
                 </div>
               </div>
             )}
-
-            {activeTab === "CALIBRATION" && (
-              <div className="space-y-4">
-                <div className="bg-[#101222]/80 border border-[#1e203c] rounded-2xl p-4 space-y-4">
-                  <div className="flex items-start gap-2.5 bg-brand-purple/5 p-3 rounded-xl border border-brand-purple/10">
-                    <Sliders className="w-4 h-4 text-brand-purple shrink-0 mt-0.5" />
-                    <p className="text-[10px] text-slate-400 leading-normal font-mono">
-                      Calibrate click delay alignment to tune network state inputs. Recommended for custom high-hz displays.
-                    </p>
-                  </div>
-
-                  {/* Sensitivity & Timing Slider */}
-                  <div className="space-y-2">
-                    <div className="flex justify-between items-center text-xs font-mono">
-                      <span className="text-white font-semibold">Match Delay Bias Offset</span>
-                      <span className="text-brand-purple font-bold font-mono">{latencyOffset > 0 ? `+${latencyOffset}ms` : `${latencyOffset}ms`}</span>
-                    </div>
-                    <input 
-                      type="range" 
-                      min="-50" 
-                      max="50" 
-                      step="5"
-                      value={latencyOffset}
-                      onChange={(e) => setLatencyOffset(Number(e.target.value))}
-                      className="w-full accent-brand-purple cursor-pointer h-1.5 bg-[#07080f] rounded-lg appearance-none"
-                    />
-                    <div className="flex justify-between text-[9px] text-[#71739c] font-mono">
-                      <span>-50ms (FASTER TICK)</span>
-                      <span>0ms (REF)</span>
-                      <span>+50ms (SLOWER)</span>
-                    </div>
-                  </div>
-
-                  {/* System Delta latency controller */}
-                  <div className="flex items-center justify-between border-t border-[#1a1c38] pt-4 font-sans">
-                    <div className="flex items-center gap-3">
-                      <div className="p-2 bg-[#07080f] border border-[#14162e] rounded-xl text-slate-400">
-                        <Zap className="w-4 h-4 text-yellow-500" />
-                      </div>
-                      <div>
-                        <h4 className="font-semibold text-xs text-white">Lag Compensation Engine</h4>
-                        <p className="text-[10px] text-[#71739c]">Align matches locally using delta-ticks</p>
-                      </div>
-                    </div>
-                    <button
-                      onClick={() => setLagComp(!lagComp)}
-                      className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                        lagComp ? "bg-brand-purple" : "bg-[#1d1f3d]"
-                      }`}
-                    >
-                      <span
-                        className={`pointer-events-none inline-block h-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
-                          lagComp ? "translate-x-4" : "translate-x-0"
-                        }`}
-                      />
-                    </button>
-                  </div>
-
-                  {/* Live FPS Telemetry */}
-                  <div className="flex items-center justify-between border-t border-[#1a1c38] pt-4 font-sans">
-                    <div className="flex items-center gap-3">
-                      <div className="p-2 bg-[#07080f] border border-[#14162e] rounded-xl text-slate-400">
-                        <Activity className="w-4 h-4 text-emerald-400" />
-                      </div>
-                      <div>
-                        <h4 className="font-semibold text-xs text-white">FPS Diagnostics OSD</h4>
-                        <p className="text-[10px] text-[#71739c]">Display performance stats inside arena overlay</p>
-                      </div>
-                    </div>
-                    <button
-                      onClick={() => setFpsMeter(!fpsMeter)}
-                      className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                        fpsMeter ? "bg-brand-purple" : "bg-[#1d1f3d]"
-                      }`}
-                    >
-                      <span
-                        className={`pointer-events-none inline-block h-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
-                          fpsMeter ? "translate-x-4" : "translate-x-0"
-                        }`}
-                      />
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* Logout button placed strictly at the very end of active screen/tab content inside Settings */}
-            <div className="pt-4 border-t border-[#1e203c]">
-              <button
-                onClick={onLogout}
-                className="w-full flex items-center justify-center gap-2 py-3 px-4 rounded-xl font-bold bg-rose-500/10 hover:bg-rose-500 hover:text-white text-rose-400 border border-rose-500/20 transition-all duration-200 active:scale-98 cursor-pointer text-xs"
-              >
-                <LogOut className="w-4 h-4" />
-                Logout Account Profile
-              </button>
-            </div>
           </div>
         </motion.div>
       </div>

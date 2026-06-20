@@ -16,7 +16,9 @@ import {
   doc, 
   onSnapshot, 
   getDoc, 
-  setDoc 
+  setDoc,
+  disableNetwork,
+  terminate
 } from "firebase/firestore";
 import { 
   Wallet, 
@@ -55,10 +57,39 @@ import SettingsModal from "./components/SettingsModal";
 import Confetti from "./components/Confetti";
 import { GameState, UserDb } from "./types";
 
+export const authSlides = [
+  {
+    title: "Double Your Chips,",
+    colored: "Rule The Arena.",
+    desc: "Connect instantly to India’s live rapid-response lobby."
+  },
+  {
+    title: "Aim and Tap,",
+    colored: "Win The Multiplier.",
+    desc: "Test your skill accuracy inside the synced esports suite."
+  },
+  {
+    title: "Play Fairly,",
+    colored: "Double Your Stake.",
+    desc: "Track real-time matches securely with low latency."
+  }
+];
+
 export default function App() {
   // Navigation & Screen status
   const [screen, setScreen] = useState<"SPLASH" | "AUTH" | "DASHBOARD">("SPLASH");
   const [loadingUser, setLoadingUser] = useState(true);
+  
+  // Carousel slide state
+  const [activeSlide, setActiveSlide] = useState(0);
+
+  useEffect(() => {
+    if (screen !== "AUTH") return;
+    const interval = setInterval(() => {
+      setActiveSlide((prev) => (prev + 1) % authSlides.length);
+    }, 4500);
+    return () => clearInterval(interval);
+  }, [screen]);
   
   // Real-time states
   const [user, setUser] = useState<any>(null);
@@ -114,52 +145,110 @@ export default function App() {
     } catch (e) {}
   };
 
-  // Splash timeout
+  // Splash timeout and proactive DB quota health checking of backup sync modes
   useEffect(() => {
-    const t = setTimeout(() => {
-      // Check auth status
-      const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
-        setLoadingUser(true);
-        if (currentUser) {
-          setUser(currentUser);
-          await handleUserRegistrationAndSync(currentUser);
-          setScreen("DASHBOARD");
-        } else {
-          // If no active Firebase user, check local storage for guest
-          const cachedGuest = localStorage.getItem("slop_guest_user");
-          if (cachedGuest) {
-            const parsed = JSON.parse(cachedGuest);
-            setUser(parsed);
-            await handleUserRegistrationAndSync(parsed);
-            setScreen("DASHBOARD");
-          } else {
-            setScreen("AUTH");
+    let active = true;
+    let unsubscribeAuth: (() => void) | null = null;
+
+    // Check if Firestore quota has been exceeded or if fallback mode is active on the server
+    fetch("/api/health")
+      .then((res) => {
+        if (res.ok) {
+          return res.json();
+        }
+        throw new Error("Local server health check failure");
+      })
+      .then((data) => {
+        if (!active) return false;
+        if (data.databaseQuotaExhausted) {
+          console.warn("[App Init] Server reported database quota limit reached. Enabling memory synchronizer fallback immediately.");
+          setFallbackMode(true);
+          return true; // isQuotaExhausted
+        }
+        return false;
+      })
+      .catch((err) => {
+        console.warn("[App Init] Couldn't check database health, defaulting to active check:", err);
+        return false;
+      })
+      .then((isQuotaExhausted) => {
+        if (!active) return;
+
+        // Set a brief delay for splash smooth entrance
+        setTimeout(() => {
+          if (!active) return;
+          
+          unsubscribeAuth = onAuthStateChanged(auth, async (currentUser) => {
+            setLoadingUser(true);
+            const isFallback = isQuotaExhausted || fallbackMode;
+
+            if (currentUser) {
+              setUser(currentUser);
+              await handleUserRegistrationAndSync(currentUser, isFallback);
+              setScreen("DASHBOARD");
+            } else {
+              // If no active Firebase user, check local storage for guest
+              const cachedGuest = localStorage.getItem("slop_guest_user");
+              if (cachedGuest) {
+                const parsed = JSON.parse(cachedGuest);
+                setUser(parsed);
+                await handleUserRegistrationAndSync(parsed, isFallback);
+                setScreen("DASHBOARD");
+              } else {
+                setScreen("AUTH");
+              }
+            }
+            setLoadingUser(false);
+          });
+        }, 1200);
+      });
+
+    return () => {
+      active = false;
+      if (unsubscribeAuth) {
+        unsubscribeAuth();
+      }
+    };
+  }, []);
+
+  // Immediate initial load of game state on page startup from local server memory to ensure 0s visual lag
+  useEffect(() => {
+    const fetchInitialState = async () => {
+      try {
+        const res = await fetch("/api/health");
+        if (res.ok) {
+          const serverData = await res.json();
+          const state: GameState = {
+            roundId: serverData.roundId,
+            phase: serverData.phase,
+            timeLeft: serverData.timeLeft,
+            prizePool: serverData.prizePool,
+            participants: serverData.participants,
+            winners: serverData.winners,
+            losers: serverData.losers
+          };
+          setGameState(state);
+          
+          if (serverData.databaseQuotaExhausted) {
+            console.warn("[Initial Load] Server database quota is exhausted. Activating high-speed fallback immediately.");
+            setFallbackMode(true);
           }
         }
-        setLoadingUser(false);
-      });
-      return () => unsubscribe();
-    }, 2400);
-
-    return () => clearTimeout(t);
+      } catch (err) {
+        console.warn("[Initial Load] Immediate status query failed, engagement watchdogs active:", err);
+      }
+    };
+    fetchInitialState();
   }, []);
 
   // Sync general current game state in Firestore
   useEffect(() => {
+    if (fallbackMode) return;
     const docRef = doc(db, "game_state", "current");
     const unsubscribe = onSnapshot(docRef, (snapshot) => {
       if (snapshot.exists()) {
         const data = snapshot.data() as GameState;
         setGameState(data);
-
-        // Record for recharts
-        if (data.phase === "PLAYING" && data.timeLeft % 5 === 0) {
-          setRecentPrizePools(prev => {
-            const updated = [...prev, { time: `${30 - data.timeLeft}s`, prize: data.prizePool, participants: data.participants.length }];
-            if (updated.length > 8) updated.shift();
-            return updated;
-          });
-        }
       }
     }, (error) => {
       console.warn("Firestore game state subscription failed (quota exceeded/offline fallback activated):", error);
@@ -167,7 +256,77 @@ export default function App() {
     });
 
     return () => unsubscribe();
-  }, []);
+  }, [fallbackMode]);
+
+  // Cleanly terminate Firestore local connection when fallbackMode activates under quota limit conditions
+  useEffect(() => {
+    if (fallbackMode) {
+      const shutdownFirestoreClient = async () => {
+        try {
+          await disableNetwork(db);
+          await terminate(db);
+          console.log("[Client Quota Subsystem] Successfully disabled and terminated Firestore streaming transport on browser.");
+        } catch (err) {
+          console.warn("[Client Quota Subsystem] Connection cleanup non-blocking notice:", err);
+        }
+      };
+      shutdownFirestoreClient();
+    }
+  }, [fallbackMode]);
+
+  // Live Sync Watchdog to detect Firestore frozen states or quota limits and force failover automatically
+  useEffect(() => {
+    const checkStateResiliency = async () => {
+      try {
+        const res = await fetch("/api/health");
+        if (res.ok) {
+          const serverData = await res.json();
+          
+          // 1. Force fallback mode if server database is exhausted
+          if (serverData.databaseQuotaExhausted && !fallbackMode) {
+            console.warn("[Resiliency Watchdog] Server database quota is exhausted. Forcing high-speed poller fallback.");
+            setFallbackMode(true);
+            return;
+          }
+
+          // 2. Detect silent Firestore snapshot listener freezing (e.g. no updates written/forwarded)
+          if (!fallbackMode && gameState) {
+            const serverTime = serverData.timeLeft;
+            const clientTime = gameState.timeLeft;
+            
+            // If the live server time differs from the Firestore snapshot time by more than 2s (indicating a frozen listener)
+            if (Math.abs(serverTime - clientTime) > 2) {
+              console.warn("[Resiliency Watchdog] Firestore state sync is frozen or has drifted. Engaging fast poller.");
+              setFallbackMode(true);
+            }
+          }
+        }
+      } catch (err) {
+        console.warn("[Resiliency Watchdog] Health check fail:", err);
+      }
+    };
+
+    const interval = setInterval(checkStateResiliency, 2000);
+    return () => clearInterval(interval);
+  }, [fallbackMode, gameState]);
+
+  // Sync Recharts data points whenever gameState ticks (supports both Firestore and fallback modes)
+  useEffect(() => {
+    if (!gameState) return;
+    if (gameState.phase === "PLAYING" && gameState.timeLeft % 5 === 0) {
+      setRecentPrizePools(prev => {
+        const timeLabel = `${30 - gameState.timeLeft}s`;
+        if (prev.some(d => d.time === timeLabel)) return prev;
+        
+        const updated = [...prev, { time: timeLabel, prize: gameState.prizePool, participants: gameState.participants.length }];
+        if (updated.length > 8) updated.shift();
+        return updated;
+      });
+    } else if (gameState.phase !== "PLAYING" && recentPrizePools.length > 0) {
+      // Clear charts after game ends/resets
+      setRecentPrizePools([]);
+    }
+  }, [gameState?.timeLeft, gameState?.phase, gameState?.prizePool, gameState?.participants?.length, recentPrizePools.length]);
 
   // Live Long-Poll fallback system to keep client completely synchronized if Firestore is exhausted
   useEffect(() => {
@@ -206,7 +365,7 @@ export default function App() {
           console.warn("[Fallback Poller] User details fetch failed:", err);
         }
       }
-    }, 1200);
+    }, 900); // Higher polling frequency (900ms) for high-frequency gaming action response
 
     return () => clearInterval(interval);
   }, [fallbackMode, user?.uid]);
@@ -236,7 +395,7 @@ export default function App() {
 
   // Sync user's real-time wallet details inside Firestore
   useEffect(() => {
-    if (!user) return;
+    if (!user || fallbackMode) return;
     const userDocRef = doc(db, "users", user.uid);
     const unsubscribe = onSnapshot(userDocRef, (snapshot) => {
       if (snapshot.exists()) {
@@ -248,7 +407,7 @@ export default function App() {
     });
 
     return () => unsubscribe();
-  }, [user]);
+  }, [user, fallbackMode]);
 
   // Clean and sync placed bets tracker automatically with actual server state
   useEffect(() => {
@@ -266,8 +425,11 @@ export default function App() {
   }, [gameState?.phase, gameState?.participants, user?.uid, betPlacedAmount]);
 
   // Initialize/Seed standard database profile for logged-in accounts
-  const handleUserRegistrationAndSync = async (usr: any) => {
+  const handleUserRegistrationAndSync = async (usr: any, forceFallback?: boolean) => {
     try {
+      if (fallbackMode || forceFallback) {
+        throw new Error("Skipping getDoc/setDoc because fallback mode is active.");
+      }
       const userDocRef = doc(db, "users", usr.uid);
       const userSnap = await getDoc(userDocRef);
       if (!userSnap.exists()) {
@@ -287,7 +449,7 @@ export default function App() {
         setUserDb(userSnap.data() as UserDb);
       }
     } catch (e) {
-      console.warn("Firestore registration/fetch failed, falling back to local server-side profile sync:", e);
+      console.warn("Firestore registration/fetch failed or bypassed, falling back to local server-side profile sync:", e);
       setFallbackMode(true);
       // Fetch profile from api (it will auto-initialize in local memory if missing!)
       try {
@@ -407,7 +569,7 @@ export default function App() {
     }
   };
 
-  // Active timing-based tapping trigger for Circle Rush game
+  // Active high-speed tapping trigger
   const handleGameCoreTap = async (e: React.MouseEvent<HTMLButtonElement>) => {
     if (!user || !gameState || gameState.phase !== "PLAYING") return;
     
@@ -415,13 +577,7 @@ export default function App() {
     const inGame = gameState.participants.some(p => p.uid === user.uid);
     if (!inGame) return;
 
-    const targetSize = 45; // size of the target zone in degrees
-    
-    // Calculate if the rotating circle angle wraps within the highlighted target zone
-    const diff = (circleAngle - targetAngle + 360) % 360;
-    const isHit = diff <= targetSize;
-
-    // Visual click ripple effect
+    // Visual coordinates where click happened
     const rect = e.currentTarget.getBoundingClientRect();
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
@@ -433,78 +589,40 @@ export default function App() {
     };
     setTaps(prev => [...prev, newTap]);
 
-    if (isHit) {
-      // Hit!
-      const currentCombo = circleCombo + 1;
-      setCircleCombo(currentCombo);
-      setLastHitStatus("HIT");
-      playSynthesizerBeep(700 + Math.min(currentCombo * 25, 200), "triangle", 0.08);
-
-      // Randomize the active cell index to a fresh value
-      setTargetAngle(prev => {
-        let nextAngle = Math.floor(Math.random() * 320);
-        while (Math.abs(nextAngle - prev) < 40) {
-          nextAngle = Math.floor(Math.random() * 320);
-        }
-        return nextAngle;
-      });
-
-      // Gradually increase speed on accurate hits up to maximum of 7.0
-      setCircleSpeed(prev => Math.min(prev + 0.15, 7.0));
-
-      // Dynamic trick: 30% chance on success hit to reverse rotation direction
-      if (Math.random() < 0.3) {
-        setCircleDirection(prev => -prev);
+    // Fast local optimistic update to prevent UI clicking latency
+    const updatedParticipants = gameState.participants.map(p => {
+      if (p.uid === user.uid) {
+        return { ...p, score: p.score + 15 };
       }
+      return p;
+    });
+    setGameState(prev => prev ? { ...prev, participants: updatedParticipants } : prev);
 
-      // Fire non-blocking increment score request: +15 in server
-      try {
-        fetch("/api/tap", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ userId: user.uid })
-        });
-      } catch (err) {}
-    } else {
-      // Missed! Buzz error sound & trigger red border alert
-      setCircleCombo(0);
-      setLastHitStatus("MISS");
-      setIsWrongFlash(true);
-      playSynthesizerBeep(180, "sawtooth", 0.15);
-      
-      // Reduce speed slightly on penalty to help player recover rhythm
-      setCircleSpeed(prev => Math.max(prev - 0.3, 3.5));
+    // Hit combo progression tracking
+    const nextCombo = circleCombo + 1;
+    setCircleCombo(nextCombo);
+    setLastHitStatus("HIT");
+    
+    // Play synthesis beep with rising pitch based on current combo
+    playSynthesizerBeep(650 + Math.min(nextCombo * 15, 300), "triangle", 0.08);
 
-      setTimeout(() => {
-        setIsWrongFlash(false);
-      }, 200);
-    }
+    // Fire non-blocking increment score request: +15 in server
+    try {
+      fetch("/api/tap", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userId: user.uid })
+      });
+    } catch (err) {}
   };
 
-  // Smooth Circle Rush game loop logic using performance.now() and requestAnimationFrame
+  // Reset circle combo on phase transitions
   useEffect(() => {
     if (gameState?.phase !== "PLAYING") {
       setCircleCombo(0);
       setLastHitStatus(null);
-      return;
     }
-    
-    let animId: number;
-    let lastTime = performance.now();
-    
-    const update = (now: number) => {
-      const delta = Math.min((now - lastTime) / 16.666, 3);
-      lastTime = now;
-      
-      setCircleAngle(prev => {
-        return (prev + circleSpeed * circleDirection * delta + 360) % 360;
-      });
-      animId = requestAnimationFrame(update);
-    };
-    
-    animId = requestAnimationFrame(update);
-    return () => cancelAnimationFrame(animId);
-  }, [gameState?.phase, circleSpeed, circleDirection]);
+  }, [gameState?.phase]);
 
   // Clear older dynamic tap coordinates
   useEffect(() => {
@@ -549,37 +667,33 @@ export default function App() {
             <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,rgba(139,92,246,0.12)_0%,transparent_70%)] pointer-events-none" />
             
             <motion.div
-              initial={{ scale: 0.9, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              transition={{ delay: 0.2, type: "spring", stiffness: 80, damping: 15 }}
-              className="relative z-10 flex flex-col items-center gap-6"
+              initial={{ filter: "blur(18px)", opacity: 0, scale: 0.94 }}
+              animate={{ filter: "blur(0px)", opacity: 1, scale: 1 }}
+              transition={{ duration: 1.1, ease: "easeOut" }}
+              className="relative z-10 flex items-center justify-center"
             >
-              {/* Pulsing lightning logo icon */}
-              <div className="w-20 h-20 bg-gradient-to-br from-brand-purple/20 to-brand-accent/30 text-brand-purple rounded-2xl border border-brand-purple/40 flex items-center justify-center shadow-3xl shadow-brand-purple/20 relative glow-purple animate-pulse">
-                <Zap className="w-10 h-10 fill-brand-purple" />
-              </div>
-
-              <div>
-                <h1 className="text-6xl font-black tracking-wider text-white uppercase font-sans">
-                  SLOP
-                </h1>
-                <p className="text-xs text-brand-purple font-mono uppercase tracking-[0.25em] mt-1.5 font-bold">
-                  esports lobby
-                </p>
-              </div>
-
-              <div className="w-56 bg-slate-950 h-1.5 rounded-full overflow-hidden mt-6 relative border border-slate-900">
-                <motion.div 
-                  initial={{ left: "-100%" }}
-                  animate={{ left: "100%" }}
-                  transition={{ repeat: Infinity, duration: 1.6, ease: "linear" }}
-                  className="bg-gradient-to-r from-brand-purple to-brand-accent absolute h-full w-20 rounded-full"
-                />
-              </div>
-
-              <p className="text-[10px] text-slate-500 font-mono uppercase tracking-widest mt-2">
-                Initializing safe peer synchronization...
-              </p>
+              {/* Custom Animated Logo centering perfectly with floating animation */}
+              <motion.div
+                animate={{
+                  y: [0, -5, 0],
+                }}
+                transition={{
+                  duration: 2.2,
+                  repeat: Infinity,
+                  ease: "easeInOut"
+                }}
+                className="relative flex items-center justify-center"
+              >
+                <svg
+                  viewBox="0 0 100 100"
+                  className="w-12 h-12 text-white filter drop-shadow-[0_0_8px_rgba(255,255,255,0.45)] relative z-10"
+                >
+                  <path
+                    d="M 35,26 C 42,14 58,14 65,26 L 87,65 C 93,76 85,90 72,90 C 62,88 58,78 50,78 C 42,78 38,88 28,90 C 15,90 7,76 13,65 Z"
+                    fill="currentColor"
+                  />
+                </svg>
+              </motion.div>
             </motion.div>
           </motion.div>
         )}
@@ -593,93 +707,119 @@ export default function App() {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="absolute inset-0 bg-[#07080f] flex items-center justify-center p-4 z-40 overflow-y-auto"
+            className="absolute inset-0 bg-[#07080f] flex flex-col justify-between p-6 z-40 overflow-y-auto select-none scrollbar-none"
           >
-            <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,rgba(99,102,241,0.08)_0%,transparent_60%)] pointer-events-none" />
+            {/* Premium backdrop mesh gradient with Purple/Violet theme */}
+            <div className="absolute inset-0 bg-[#07080f]" />
+            
+            {/* Royal brand purple/indigo high-intensity radial mesh light at the top */}
+            <div className="absolute top-0 inset-x-0 h-[65%] bg-gradient-to-b from-brand-purple/20 via-brand-accent/5 to-transparent pointer-events-none" />
+            <div className="absolute top-[-10%] left-1/2 -translate-x-1/2 w-[120%] aspect-square rounded-full bg-[radial-gradient(circle_at_center,rgba(139,92,246,0.35)_0%,rgba(99,102,241,0.08)_40%,transparent_75%)] blur-3xl pointer-events-none" />
 
-            <div className="w-full max-w-md bg-brand-card/85 border border-[#1d1f3b] p-8 md:p-10 rounded-[32px] text-center shadow-2xl relative z-10 backdrop-blur-xl">
-              <div className="flex flex-col items-center gap-6">
-                {/* Logo badge with neon glow */}
-                <div className="w-16 h-16 bg-[#131526] text-brand-purple rounded-2xl border border-brand-purple/20 flex items-center justify-center shadow-lg hover:border-brand-purple/40 transition duration-300">
-                  <Zap className="w-8 h-8 fill-brand-purple" />
-                </div>
+            <div className="w-full max-w-sm mx-auto h-full flex flex-col justify-between relative z-10 py-4">
+              
+              {/* Clean top spacing instead of mock mobile status indicators */}
+              <div className="h-4" />
+
+              {/* BOTTOM HALF INFORMATION (Perfect left-aligned premium typography with brand purple) */}
+              <div className="mt-auto mb-4 flex flex-col text-left">
                 
-                <div>
-                  <h2 className="text-3xl font-black text-white tracking-tight">Vibe on Slop</h2>
-                  <p className="text-sm text-slate-400 mt-2 leading-relaxed">
-                    India’s premium rapid-response multiplayer esports arena. Place your wager, track the glowing grid target, and double your chips in 30 seconds.
-                  </p>
-                </div>
-
-                {/* Instant visual helper preview for new users before joining */}
-                <div className="w-full bg-[#111224]/80 border border-[#1a1c38] rounded-2xl p-4 text-left space-y-3">
-                  <span className="text-[10px] font-bold text-brand-purple tracking-widest uppercase block border-b border-[#202242] pb-1.5 font-mono">
-                    🎮 Arena Quick Start Guide
+                {/* Brand Identity Header: SLOP with custom delta logo in purple/white theme */}
+                <div className="flex items-center gap-2 text-white/95 mt-10">
+                  <svg
+                     viewBox="0 0 100 100"
+                     className="w-5 h-5 text-brand-purple filter drop-shadow-[0_0_5px_rgba(139,92,246,0.5)]"
+                  >
+                    <path
+                      d="M 35,26 C 42,14 58,14 65,26 L 87,65 C 93,76 85,90 72,90 C 62,88 58,78 50,78 C 42,78 38,88 28,90 C 15,90 7,76 13,65 Z"
+                      fill="currentColor"
+                    />
+                  </svg>
+                  <span className="text-[10px] tracking-[0.2em] font-brand uppercase text-white font-bold select-none">
+                    Slop
                   </span>
-                  
-                  <div className="flex items-start gap-2.5">
-                    <span className="w-5 h-5 rounded-full bg-[#1c2042] text-xs font-bold text-indigo-300 flex items-center justify-center shrink-0 mt-0.5 font-mono">1</span>
-                    <p className="text-xs text-slate-300 leading-relaxed">
-                      Select your bet size (e.g. ₹50, ₹100, ₹200) during the <strong>Betting Phase</strong>.
-                    </p>
-                  </div>
-                  
-                  <div className="flex items-start gap-2.5">
-                    <span className="w-5 h-5 rounded-full bg-[#1c2042] text-xs font-bold text-indigo-300 flex items-center justify-center shrink-0 mt-0.5 font-mono">2</span>
-                    <p className="text-xs text-slate-300 leading-relaxed">
-                      When the 30s game starts, <strong>tap the glowing purple grid tile</strong> as fast as you can. It randomly relocates upon correct touch!
-                    </p>
-                  </div>
-
-                  <div className="flex items-start gap-2.5">
-                    <span className="w-5 h-5 rounded-full bg-[#1c2042] text-xs font-bold text-indigo-300 flex items-center justify-center shrink-0 mt-0.5 font-mono">3</span>
-                    <p className="text-xs text-slate-300 leading-relaxed">
-                      Finish in the <strong>Top 50%</strong> of the room’s scoring speed to instantly <strong>get 2.0x your bet back</strong>!
-                    </p>
-                  </div>
                 </div>
 
-                <div className="w-full space-y-3 pt-2">
-                  {/* Google Authenticator */}
+                {/* Sliding Dynamic Carousel Area */}
+                <div className="min-h-[145px] flex flex-col justify-end mt-4">
+                  <AnimatePresence mode="wait">
+                    <motion.div
+                      key={activeSlide}
+                      initial={{ opacity: 0, x: 8, filter: "blur(4px)" }}
+                      animate={{ opacity: 1, x: 0, filter: "blur(0px)" }}
+                      exit={{ opacity: 0, x: -8, filter: "blur(4px)" }}
+                      transition={{ duration: 0.3, ease: "easeOut" }}
+                      className="flex flex-col"
+                    >
+                      {/* Big Bold Headline with Brand Accent */}
+                      <h1 className="text-[32px] sm:text-[36px] font-black tracking-tight text-white leading-[1.1] font-sans">
+                        {authSlides[activeSlide].title} <br />
+                        <span className="text-transparent bg-clip-text bg-gradient-to-r from-brand-purple to-brand-accent">
+                          {authSlides[activeSlide].colored}
+                        </span>
+                      </h1>
+
+                      {/* Slogan Description */}
+                      <p className="text-slate-400 text-xs mt-2.5 leading-relaxed max-w-xs font-medium font-sans">
+                        {authSlides[activeSlide].desc}
+                      </p>
+                    </motion.div>
+                  </AnimatePresence>
+                </div>
+
+                {/* Left Aligned Sliders Indicators (Clickable Carousel dots) */}
+                <div className="flex items-center gap-1.5 mt-5 justify-start">
+                  <button
+                    onClick={() => setActiveSlide(0)}
+                    className={`h-1 rounded-full transition-all duration-300 cursor-pointer ${activeSlide === 0 ? "w-8 bg-brand-purple" : "w-1.5 bg-white/20"}`}
+                  />
+                  <button
+                    onClick={() => setActiveSlide(1)}
+                    className={`h-1 rounded-full transition-all duration-300 cursor-pointer ${activeSlide === 1 ? "w-8 bg-brand-purple" : "w-1.5 bg-white/20"}`}
+                  />
+                  <button
+                    onClick={() => setActiveSlide(2)}
+                    className={`h-1 rounded-full transition-all duration-300 cursor-pointer ${activeSlide === 2 ? "w-8 bg-brand-purple" : "w-1.5 bg-white/20"}`}
+                  />
+                </div>
+
+                {/* Button Controls Area */}
+                <div className="w-full space-y-4 mt-7">
+                  {/* Google Authenticator - styled precisely like the solid action button matching Zentra with a premium purple theme */}
                   <button
                     onClick={handleGoogleLogin}
-                    className="w-full bg-white text-slate-900 hover:bg-slate-50 font-bold py-3.5 px-5 rounded-2xl flex items-center justify-center gap-3 transition-all hover:scale-[1.01] active:scale-98 shadow-md"
+                    className="w-full bg-brand-purple hover:bg-[#7c3aed] text-white font-bold py-4 px-6 rounded-2xl flex items-center justify-center gap-3.5 transition-all active:scale-[0.98] shadow-xl shadow-brand-purple/20 cursor-pointer text-sm font-sans"
                   >
-                    <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24">
+                    <svg className="w-4.5 h-4.5 shrink-0 fill-current text-white" viewBox="0 0 24 24">
                       <path
-                        fill="#4285F4"
                         d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
                       />
                       <path
-                        fill="#34A853"
                         d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
                       />
                       <path
-                        fill="#FBBC05"
                         d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22c-.62-.62-1.07-1.36-1.18-2.09z"
                       />
                       <path
-                        fill="#EA4335"
                         d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"
                       />
                     </svg>
                     Continue with Google
                   </button>
 
-                  {/* Play Immediately with sandbox demo profile */}
-                  <button
-                    onClick={handleDemoLogin}
-                    className="w-full bg-[#111224] border border-[#23274c] text-indigo-200 hover:text-white hover:bg-[#1a1c38] hover:border-brand-purple/40 font-semibold py-3.5 px-5 rounded-2xl flex items-center justify-center gap-2 transition-all hover:scale-[1.01] active:scale-98"
-                  >
-                    <UserIcon className="w-5 h-5 text-brand-purple" />
-                    Instant Demo Login (Guest Play)
-                  </button>
+                  {/* Secondary/Skip Link button styled with absolute minimalism matching Zentra */}
+                  <div className="flex justify-center w-full">
+                    <button
+                      onClick={handleDemoLogin}
+                      className="text-white/40 hover:text-white/75 text-xs font-bold tracking-wider transition-colors duration-150 py-1 cursor-pointer font-sans"
+                    >
+                      Skip to Play as Guest
+                    </button>
+                  </div>
                 </div>
 
-                <div className="text-[10px] text-slate-500 font-mono mt-2 uppercase tracking-widest flex items-center gap-1.5 justify-center">
-                  <ShieldAlert className="w-3.5 h-3.5 text-indigo-500" /> SECURE DEPOSIT CHANNELS READY
-                </div>
               </div>
+
             </div>
           </motion.div>
         )}
@@ -688,12 +828,16 @@ export default function App() {
       {/* 3. Dashboard and Active Game Interface */}
       {screen === "DASHBOARD" && userDb && (
         <div className="flex-1 flex flex-col min-h-screen overflow-hidden">
-          {/* Fallback Mode Indicator */}
-          {fallbackMode && (
-            <div className="bg-amber-500/10 border-b border-amber-500/20 text-amber-500 px-4 py-1.5 text-center text-[10px] sm:text-xs font-mono font-black flex items-center justify-center gap-1.5 uppercase tracking-wider animate-pulse relative z-50">
-              <span className="w-2 h-2 rounded-full bg-amber-500 inline-block shrink-0" /> High-Performance Live Memory Sync Active
-            </div>
-          )}
+          {/* Welcome Announcement & Bonus Promo Banner */}
+          <div className="bg-[#0b0c16] border-b border-brand-purple/20 text-white/90 px-4 py-2 text-center text-[11px] sm:text-xs font-sans font-medium flex items-center justify-center gap-2 tracking-wide relative z-50">
+            <span className="flex items-center gap-2 flex-wrap justify-center">
+              <span className="relative flex h-2 w-2">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#10b981] opacity-75"></span>
+                <span className="relative inline-flex rounded-full h-2 w-2 bg-[#10b981]"></span>
+              </span>
+              <span>Welcome to SLOP! Your <span className="text-amber-400 font-bold bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/20 mr-1 ml-0.5 shadow-sm font-mono">₹500 BONUS</span> is active. Play & rule the live arena!</span>
+            </span>
+          </div>
 
           {/* Confetti celebration shower if user actually finishes WINNER on current ended round */}
           {gameState?.phase === "ENDED" && gameState.winners.includes(user.uid) && (
@@ -704,17 +848,18 @@ export default function App() {
           <nav className="bg-[#0b0c16]/90 border-b border-[#16182c] px-4 md:px-8 py-3 flex items-center justify-between sticky top-0 z-30 backdrop-blur-md">
             {/* BRAND LOGO */}
             <div className="flex items-center gap-2.5">
-              <div className="p-1.5 bg-brand-purple/10 text-brand-purple border border-brand-purple/30 rounded-xl">
-                <Zap className="w-5 h-5 fill-brand-purple" />
-              </div>
-              <div className="flex flex-col">
-                <span className="font-black text-xl tracking-wider text-white uppercase font-sans leading-none">
-                  SLOP
-                </span>
-                <span className="text-[9px] text-brand-purple/80 tracking-widest font-mono font-bold">
-                  ESPORTS.WIN
-                </span>
-              </div>
+              <svg
+                viewBox="0 0 100 100"
+                className="w-6.5 h-6.5 text-white filter drop-shadow-[0_0_6px_rgba(255,255,255,0.45)] shrink-0"
+              >
+                <path
+                  d="M 35,26 C 42,14 58,14 65,26 L 87,65 C 93,76 85,90 72,90 C 62,88 58,78 50,78 C 42,78 38,88 28,90 C 15,90 7,76 13,65 Z"
+                  fill="currentColor"
+                />
+              </svg>
+              <span className="text-lg tracking-[0.2em] font-brand uppercase leading-none select-none bg-clip-text text-transparent bg-gradient-to-r from-white to-white/95 font-bold">
+                Slop
+              </span>
             </div>
 
             {/* WALLET AND PROFILE CONTROLS */}
@@ -761,755 +906,29 @@ export default function App() {
           </nav>
 
           {/* MAIN PAGE MULTI-GRID */}
-          <main className="flex-1 w-full max-w-7xl mx-auto p-4 md:p-6 flex flex-col gap-5 overflow-y-auto max-h-[calc(100vh-64px)]">
+          <main className="flex-1 w-full max-w-7xl mx-auto p-4 md:p-6 flex flex-col items-center justify-center relative min-h-[calc(100vh-140px)] select-none">
+            {/* Hologram ambient matrix grid lines */}
+            <div className="absolute inset-0 bg-[linear-gradient(rgba(99,102,241,0.015)_1px,transparent_1px),linear-gradient(90deg,rgba(99,102,241,0.015)_1px,transparent_1px)] bg-[size:32px_32px] pointer-events-none" />
+            <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-96 h-96 bg-indigo-500/5 rounded-full blur-3xl pointer-events-none" />
             
-            {/* INSTRUCTIONS STEP-BY-STEP INTRO BANNER CARD */}
-            {showGuide && (
-              <motion.div
-                initial={{ opacity: 0, y: -10 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -10 }}
-                className="bg-gradient-to-r from-[#111326] to-[#04050d] border border-indigo-950/80 rounded-2xl p-5 md:p-6 relative shadow-xl shrink-0"
-              >
-                <button
-                  onClick={handleDismissGuide}
-                  className="absolute top-4 right-4 p-1.5 text-slate-400 hover:text-white bg-slate-900/40 hover:bg-slate-900 border border-slate-800 rounded-lg transition"
-                  title="Dismiss guide permanently"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-
-                <div className="flex items-start gap-3.5">
-                  <div className="p-2.5 bg-brand-purple/10 text-brand-purple border border-brand-purple/30 rounded-xl shrink-0 hidden sm:block">
-                    <HelpCircle className="w-5 h-5" />
-                  </div>
-                  <div className="space-y-4">
-                    <div>
-                      <h4 className="text-sm font-bold text-white tracking-wide flex items-center gap-1.5 uppercase font-sans">
-                        Hey {userDb.displayName}! Welcome to India’s PvP Grid Reactor Arena
-                        <span className="text-brand-purple text-xs font-bold font-mono">● LIVE</span>
-                      </h4>
-                      <p className="text-xs text-slate-400 mt-1 max-w-2xl leading-relaxed">
-                        SLOP coordinates multi-player pools every 30 seconds. Place your bet, tap the glowing neon target tile in the 3x3 grid as fast as possible when the game starts. Faster and more accurate hits elevate your rank!
-                      </p>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                      <div className="bg-[#121428]/60 p-3 rounded-xl border border-[#1c1e38]">
-                        <div className="text-brand-purple text-xs font-extrabold font-mono uppercase mb-1">Phase 1: Betting</div>
-                        <p className="text-[11px] text-slate-300 leading-relaxed">
-                          Choose a stake (₹50 to ₹1000) before the 30-second ticking countdown hits zero.
-                        </p>
-                      </div>
-                      <div className="bg-[#121428]/60 p-3 rounded-xl border border-[#1c1e38]">
-                        <div className="text-indigo-400 text-xs font-extrabold font-mono uppercase mb-1">Phase 2: Reaction Grid</div>
-                        <p className="text-[11px] text-slate-300 leading-relaxed">
-                          Once active, tap the bright glowing purple tile in the 3x3 reaction grid as fast as possible. Track it as it relocates!
-                        </p>
-                      </div>
-                      <div className="bg-[#121428]/60 p-3 rounded-xl border border-[#1c1e38]">
-                        <div className="text-emerald-400 text-xs font-extrabold font-mono uppercase mb-1">Phase 3: Double Out</div>
-                        <p className="text-[11px] text-slate-300 leading-relaxed">
-                          If your total reaction score finishes in the top 50% boundary, your stake is instantly doubled!
-                        </p>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </motion.div>
-            )}
-
-            {/* MOBILE INTERFACE TABS (Optimized navigation for easy understanding on smaller screens) */}
-            <div className="flex lg:hidden p-1 bg-[#101222] border border-[#1f213b] rounded-2xl w-full max-w-sm mx-auto shrink-0">
-              <button
-                onClick={() => setMobileTab("ARENA")}
-                className={`flex-1 py-3 text-center rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-1.5 uppercase ${
-                  mobileTab === "ARENA"
-                    ? "bg-brand-purple text-white shadow-lg shadow-brand-purple/15 font-extrabold"
-                    : "text-slate-400 hover:text-slate-100"
-                }`}
-              >
-                <Zap className="w-3.5 h-3.5" />
-                Play Arena
-              </button>
-              <button
-                onClick={() => setMobileTab("LOBBY")}
-                className={`flex-1 py-3 text-center rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-1.5 uppercase ${
-                  mobileTab === "LOBBY"
-                    ? "bg-brand-purple text-white shadow-lg shadow-brand-purple/15 font-extrabold"
-                    : "text-slate-400 hover:text-slate-100"
-                }`}
-              >
-                <Trophy className="w-3.5 h-3.5" />
-                Lobby Stats ({totalCount})
-              </button>
-            </div>
-
-            {/* TWO COLUMN GRID LAYOUT (Adapts on Desktop vs Mobile screens) */}
-            <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
-              
-              {/* PLAYING SYSTEM ARENA CARD (Takes 7 columns of 12 on desktop) */}
-              <section className={`lg:col-span-7 flex flex-col gap-4 ${mobileTab === "ARENA" ? "block" : "hidden lg:flex"}`}>
-                
-                {/* ACTIVE REACTOR CORE & COUNTDOWNS PANEL */}
-                <div className="bg-[#0c0e1a] border border-[#1e203c] rounded-3xl overflow-hidden shadow-2xl relative flex flex-col flex-1">
-                  
-                  {/* Realtime Badges inside high-contrast headers */}
-                  <div className="absolute top-4 left-4 flex gap-1.5 z-20">
-                    <span className="bg-[#0f111a]/90 text-emerald-400 border border-emerald-500/20 px-2.5 py-1 rounded-full text-[9px] font-bold uppercase tracking-wider flex items-center gap-1 shadow-md font-mono">
-                      <span className="w-1.5 h-1.5 bg-emerald-400 rounded-full animate-ping" />
-                      ENCRYPTED
-                    </span>
-                    <span className="bg-[#0f111a]/90 text-indigo-300 border border-indigo-500/20 px-2.5 py-1 rounded-full text-[9px] font-bold uppercase tracking-wider flex items-center gap-1 shadow-md font-mono">
-                      <Zap className="w-3 h-3 text-indigo-400" />
-                      ULTRA-FLOW
-                    </span>
-                  </div>
-
-                  {/* Sound controller */}
-                  <div className="absolute top-4 right-4 z-20">
-                    <button
-                      onClick={() => {
-                        setSoundEnabled(!soundEnabled);
-                        playSynthesizerBeep(600, "sine", 0.05);
-                      }}
-                      className="p-1 px-2.5 bg-[#121428]/90 border border-[#202242] hover:bg-[#1a1c38] rounded-xl text-slate-400 hover:text-slate-200 transition text-[10px] flex items-center gap-1 font-semibold"
-                    >
-                      {soundEnabled ? (
-                        <>
-                          <Volume2 className="w-3.5 h-3.5 text-indigo-400" /> Sound On
-                        </>
-                      ) : (
-                        <>
-                          <VolumeX className="w-3.5 h-3.5 text-slate-500" /> Muted
-                        </>
-                      )}
-                    </button>
-                  </div>
-
-                  {/* ARENA CONTENT AREA */}
-                  <div className="p-6 pt-16 flex-1 flex flex-col items-center justify-between min-h-[440px] relative">
-                    
-                    {/* Radial light gradients behind clicking reactor wheel */}
-                    <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,rgba(139,92,246,0.06)_0%,transparent_60%)] pointer-events-none" />
-
-                    {/* CURRENT TIMER CYCLE & BIG countdown */}
-                    <div className="text-center w-full z-10">
-                      <div className="inline-block">
-                        <AnimatePresence mode="wait">
-                          {gameState?.phase === "BETTING" ? (
-                            <motion.span
-                              key="badge_betting"
-                              className="bg-[#181930] text-indigo-300 border border-brand-purple/30 px-3.5 py-1 rounded-full text-[10px] font-extrabold uppercase tracking-widest block font-mono"
-                            >
-                              ⏳ STAKING IS OPEN
-                            </motion.span>
-                          ) : gameState?.phase === "PLAYING" ? (
-                            <motion.span
-                              key="badge_playing"
-                              className="bg-rose-950/40 text-rose-400 border border-rose-500/30 px-3.5 py-1 rounded-full text-[10px] font-extrabold uppercase tracking-widest block font-mono animate-pulse"
-                            >
-                              ⚡ ACTIVE SPEED RUN
-                            </motion.span>
-                          ) : (
-                            <motion.span
-                              key="badge_ended"
-                              className="bg-[#121c1f] text-emerald-300 border border-emerald-500/20 px-3.5 py-1 rounded-full text-[10px] font-extrabold uppercase tracking-widest block font-mono"
-                            >
-                              🎉 SETTLING PAYOUTS
-                            </motion.span>
-                          )}
-                        </AnimatePresence>
-                      </div>
-
-                      {/* BIG FOCAL COUNTDOWN */}
-                      <div className="mt-4">
-                        {gameState?.phase !== "ENDED" ? (
-                          <div className="flex flex-col items-center">
-                            <span className="text-6xl font-black leading-none tracking-tight font-mono text-white flex items-baseline justify-center">
-                              {localTimeLeft}
-                              <span className="text-lg text-brand-purple font-mono ml-0.5 font-bold">s</span>
-                            </span>
-                            <span className="text-[10px] font-mono tracking-widest uppercase mt-1">
-                              {gameState?.phase === "BETTING" ? (
-                                (gameState?.participants?.length || 0) < 2 ? (
-                                  <span className="text-amber-400 font-black flex items-center justify-center gap-1 animate-pulse">
-                                    ⚠️ Awaiting Opponents (Min 2 players required)
-                                  </span>
-                                ) : (
-                                  <span className="text-slate-400">Remaining time to lock chips</span>
-                                )
-                              ) : (
-                                <span className="text-slate-400">MATCH CIRCLES EXACTLY TO CLAIM SCORE!</span>
-                              )}
-                            </span>
-                          </div>
-                        ) : (
-                          <div className="py-2">
-                            <h3 className="text-xl font-black text-white tracking-widest uppercase">
-                              ROUND DISPATCHED
-                            </h3>
-                            <span className="text-[10px] text-brand-purple font-mono tracking-widest uppercase block mt-1">
-                              Generating fresh multiplayer arena in {localTimeLeft}s
-                            </span>
-                          </div>
-                        )}
-                      </div>
-
-                      {/* ACTIVE PERFORMANCE INCENTIVE */}
-                      <div className="mt-4 inline-flex items-center gap-1.5 bg-[#121428] border border-[#202242] rounded-full py-1.5 px-4 text-xs font-semibold text-slate-300">
-                        <Coins className="w-3.5 h-3.5 text-brand-purple animate-pulse" />
-                        Winning Reward:
-                        <span className="font-mono text-emerald-400 font-extrabold text-sm">
-                          ₹20
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* PHASE-DEPENDENT DYNAMIC ACTIONS SECTION */}
-                    <div className="w-full flex items-center justify-center py-6 z-10 min-h-[220px]">
-                      <AnimatePresence mode="wait">
-                        
-                        {/* PHASE: BETTING */}
-                        {gameState?.phase === "BETTING" && (
-                          <motion.div
-                            key="action_betting"
-                            initial={{ opacity: 0, scale: 0.98 }}
-                            animate={{ opacity: 1, scale: 1 }}
-                            exit={{ opacity: 0, scale: 0.98 }}
-                            className="w-full max-w-sm flex flex-col gap-4 text-center mt-2"
-                          >
-                            {betPlacedAmount === null ? (
-                              <div className="space-y-4 w-full">
-                                <div className="bg-[#121428]/85 border border-[#1e203f] p-5 rounded-2xl flex flex-col items-center">
-                                  <span className="text-[10px] text-[#71739c] font-mono font-bold uppercase tracking-wider">Tournament Entry Chip</span>
-                                  <div className="flex items-center gap-2 mt-2">
-                                    <Coins className="w-5 h-5 text-brand-purple fill-brand-purple/20" />
-                                    <span className="text-3xl font-black text-white font-mono">₹10</span>
-                                  </div>
-                                  <p className="text-[10px] text-[#555883] font-mono mt-2 leading-relaxed text-center">
-                                    Flat entry fee strictly set for all active lobbyists
-                                  </p>
-                                </div>
-
-                                <button
-                                  onClick={handlePlaceBet}
-                                  disabled={placingBet}
-                                  className="w-full bg-gradient-to-r from-brand-purple to-brand-accent hover:opacity-95 active:scale-98 text-white font-black py-4 px-6 rounded-2xl transition-all duration-200 flex items-center justify-center gap-2 shadow-lg shadow-brand-purple/20 disabled:opacity-40 cursor-pointer"
-                                >
-                                  {placingBet ? (
-                                    <Loader2 className="w-5 h-5 animate-spin" />
-                                  ) : (
-                                    <>
-                                      <Flame className="w-5 h-5 fill-white" />
-                                      Lock Bet (₹10)
-                                    </>
-                                  )}
-                                </button>
-                              </div>
-                            ) : (
-                              <div className="p-6 bg-[#121428]/80 border border-brand-purple/20 rounded-3xl flex flex-col items-center gap-3 w-full">
-                                <span className="w-12 h-12 bg-brand-purple/10 text-brand-purple rounded-full flex items-center justify-center border border-brand-purple/20 animate-pulse">
-                                  <Sparkle className="w-6 h-6" />
-                                </span>
-                                <div className="text-center">
-                                  <span className="text-[10px] text-brand-purple uppercase font-mono tracking-widest font-extrabold">Staked Successfully</span>
-                                  <h4 className="text-2xl font-black text-white mt-1">₹{betPlacedAmount} Locked</h4>
-                                </div>
-                                <p className="text-xs text-slate-300 leading-relaxed max-w-xs">
-                                  Lobby registration is secure. Once countdown hits zero, tap the glowing Grid targets to stack your score!
-                                </p>
-                              </div>
-                            )}
-                          </motion.div>
-                        )}
-
-                        {/* PHASE: PLAYING (The speed clicking reactor) */}
-                        {gameState?.phase === "PLAYING" && (
-                          <motion.div
-                            key="action_playing"
-                            initial={{ opacity: 0, scale: 0.98 }}
-                            animate={{ opacity: 1, scale: 1 }}
-                            exit={{ opacity: 0, scale: 0.98 }}
-                            className="w-full max-w-sm flex flex-col items-center text-center relative"
-                          >
-                            {gameState.participants.some(p => p.uid === user.uid) ? (
-                              <div className="space-y-6 w-full flex flex-col items-center">
-                                {/* HIGH-FIDELITY CIRCLE RUSH TIMING TRACK */}
-                                <motion.button
-                                  onClick={handleGameCoreTap}
-                                  whileTap={{ scale: 0.98 }}
-                                  animate={
-                                    isWrongFlash
-                                      ? { x: [-5, 5, -5, 5, 0], borderColor: ["#ef4444", "#1b1c35"], transition: { duration: 0.25 } }
-                                      : { scale: [1, 1.01, 1], transition: { repeat: Infinity, duration: 2, ease: "easeInOut" } }
-                                  }
-                                  className={`relative w-72 h-72 p-1.5 bg-[#090b16] border-2 rounded-full relative shadow-2xl flex items-center justify-center cursor-pointer transition-all duration-150 select-none overflow-hidden group outline-none ${
-                                    isWrongFlash ? "border-[#ef4444] shadow-red-950/20" : "border-[#1b1c35] hover:border-[#2b2e5c]"
-                                  }`}
-                                >
-                                  {/* Floating score click coordinates popping over the circle */}
-                                  <div className="absolute inset-0 pointer-events-none z-30 overflow-hidden rounded-full">
-                                    {taps.map((t) => (
-                                      <motion.span
-                                        key={t.id}
-                                        initial={{ opacity: 1, scale: 0.85, y: t.y - 12, x: t.x - 20 }}
-                                        animate={{ opacity: 0, scale: 1.5, y: t.y - 65 }}
-                                        transition={{ duration: 0.55, ease: "easeOut" }}
-                                        className={`absolute font-mono text-sm font-black drop-shadow-[0_2px_4px_rgba(0,0,0,0.85)] select-none ${
-                                          lastHitStatus === "HIT" ? "text-emerald-400" : "text-red-400"
-                                        }`}
-                                      >
-                                        {lastHitStatus === "HIT" ? "+15" : "MISS ☠️"}
-                                      </motion.span>
-                                    ))}
-                                  </div>
-
-                                  {/* SVG circular dial, target zone, and pointer indicator */}
-                                  <svg viewBox="0 0 100 100" className="w-full h-full rotate-[-90deg]">
-                                    {/* Track background track path */}
-                                    <circle
-                                      cx="50"
-                                      cy="50"
-                                      r="40"
-                                      fill="transparent"
-                                      stroke="#0d0e1e"
-                                      strokeWidth="7"
-                                    />
-                                    
-                                    {/* Glowing active success track target arc */}
-                                    <circle
-                                      cx="50"
-                                      cy="50"
-                                      r="40"
-                                      fill="transparent"
-                                      stroke={isWrongFlash ? "#ef4444" : "#a855f7"}
-                                      strokeWidth="8"
-                                      strokeLinecap="round"
-                                      strokeDasharray={`${(45 / 360) * 251.3} 251.3`}
-                                      strokeDashoffset={-((targetAngle / 360) * 251.3)}
-                                      className="transition-all duration-150 drop-shadow-[0_0_6px_rgba(168,85,247,0.8)]"
-                                    />
-
-                                    {/* Pulsing visual highlight elements on successful timing match */}
-                                    {isWrongFlash ? null : (
-                                      <circle
-                                        cx="50"
-                                        cy="50"
-                                        r="40"
-                                        fill="transparent"
-                                        stroke="#c084fc"
-                                        strokeWidth="2"
-                                        strokeDasharray={`${(45 / 360) * 251.3} 251.3`}
-                                        strokeDashoffset={-((targetAngle / 360) * 251.3)}
-                                        className="opacity-50 blur-[1px]"
-                                      />
-                                    )}
-
-                                    {/* Rotating pointer calculation (with absolute trigonometry coords) */}
-                                    {(() => {
-                                      const rad = (circleAngle * Math.PI) / 180;
-                                      const cx = 50 + 40 * Math.cos(rad);
-                                      const cy = 50 + 40 * Math.sin(rad);
-                                      return (
-                                        <circle
-                                          cx={cx}
-                                          cy={cy}
-                                          r="4.8"
-                                          fill={isWrongFlash ? "#f87171" : "#51e2f8"}
-                                          stroke="#ffffff"
-                                          strokeWidth="1.5"
-                                          className="drop-shadow-[0_0_8px_rgba(81,226,248,1)] transition-none"
-                                        />
-                                      );
-                                    })()}
-                                  </svg>
-
-                                  {/* Center digital status core visual shield */}
-                                  <div className="absolute inset-[40px] rounded-full bg-[#070811] border border-[#1f2142] flex flex-col items-center justify-center select-none shadow-inner group-hover:border-indigo-500/25 transition">
-                                    {circleCombo > 0 ? (
-                                      <motion.div 
-                                        key={circleCombo}
-                                        initial={{ scale: 0.8, opacity: 0.5 }}
-                                        animate={{ scale: 1, opacity: 1 }}
-                                        className="text-center"
-                                      >
-                                        <span className="text-[9px] font-bold text-[#94a3b8] uppercase font-mono tracking-widest block">STREAK</span>
-                                        <span className="text-3xl font-black text-transparent bg-clip-text bg-gradient-to-tr from-brand-accent to-indigo-300 font-mono">
-                                          {circleCombo}x
-                                        </span>
-                                      </motion.div>
-                                    ) : (
-                                      <div className="text-center space-y-0.5">
-                                        <Sparkles className={`w-5 h-5 mx-auto ${isWrongFlash ? "text-red-500" : "text-brand-purple animate-pulse"}`} />
-                                        <span className="text-[10px] font-black text-[#6366f1] uppercase font-mono tracking-[0.25em] block">CIRCLE RUSH</span>
-                                        <p className="text-[8px] text-slate-500 font-mono tracking-wider font-extrabold">TAP COINCIDENCE</p>
-                                      </div>
-                                    )}
-
-                                    {lastHitStatus && (
-                                      <span className={`absolute bottom-4 text-[9px] font-black tracking-widest font-mono uppercase px-2 py-0.5 rounded ${
-                                        lastHitStatus === "HIT" ? "bg-emerald-950/40 text-emerald-400 border border-emerald-500/10" : "bg-red-950/40 text-red-400 border border-red-500/10 animate-bounce"
-                                      }`}>
-                                        {lastHitStatus}
-                                      </span>
-                                    )}
-                                  </div>
-                                </motion.button>
-
-                                {/* SCORE AND STANDING STATS */}
-                                <div className="w-full grid grid-cols-2 gap-3 max-w-xs">
-                                  <div className="bg-[#121428]/70 border border-[#202242] p-3 rounded-2xl flex flex-col items-center">
-                                    <span className="text-[9px] text-[#71739c] font-mono font-bold uppercase tracking-wider">Your Score</span>
-                                    <span className="text-xl font-extrabold text-white font-mono mt-0.5">
-                                      {activeUserPlay ? activeUserPlay.score : "0"}
-                                    </span>
-                                  </div>
-
-                                  <div className="bg-[#121428]/70 border border-[#202242] p-3 rounded-2xl flex flex-col items-center">
-                                    <span className="text-[9px] text-[#71739c] font-mono font-bold uppercase tracking-wider">Position Standing</span>
-                                    <span className={`text-sm font-bold mt-1 uppercase flex items-center gap-1.5 ${
-                                      isCurrentlyWinning ? "text-emerald-400" : "text-rose-500 animate-pulse"
-                                    }`}>
-                                      <span className={`w-2 h-2 rounded-full ${isCurrentlyWinning ? "bg-emerald-400" : "bg-rose-500"}`} />
-                                      {isCurrentlyWinning ? "SAFE BRACKET" : "ELIM ZONE"}
-                                    </span>
-                                  </div>
-                                </div>
-
-                                {/* Helpful visual status alert to direct players */}
-                                <div className="max-w-xs">
-                                  {isCurrentlyWinning ? (
-                                    <p className="text-xs text-emerald-400 font-semibold flex items-center justify-center gap-1.5 leading-relaxed">
-                                      <Sparkles className="w-4 h-4 shrink-0 animate-spin" />
-                                      You are in top 50%! Keep tapping to protect your win!
-                                    </p>
-                                  ) : (
-                                    <p className="text-xs text-rose-400 font-bold bg-rose-950/20 border border-rose-500/20 py-2 px-3.5 rounded-xl leading-relaxed">
-                                      ⚠️ You are below the line! Tap faster to beat other contestants and double your chips!
-                                    </p>
-                                  )}
-                                </div>
-                              </div>
-                            ) : (
-                              <div className="p-6 bg-[#111224]/80 border border-[#202242] rounded-3xl flex flex-col items-center gap-3">
-                                <span className="w-12 h-12 bg-slate-900/80 text-slate-500 rounded-full flex items-center justify-center border border-slate-800">
-                                  <Lock className="w-5 h-5" />
-                                </span>
-                                <div className="text-center">
-                                  <span className="text-[10px] text-slate-500 uppercase font-mono tracking-widest font-extrabold">SPECTATING MODE</span>
-                                  <h4 className="text-base font-black text-white mt-1">Lobby Chips Not Committed</h4>
-                                </div>
-                                <p className="text-xs text-slate-400 px-4 leading-relaxed max-w-xs">
-                                  You did not place a stake in time for this active round. Standby to lock your chips in the next round!
-                                </p>
-                              </div>
-                            )}
-                          </motion.div>
-                        )}
-
-                        {/* PHASE: ENDED RESULTS DISPLAY */}
-                        {gameState?.phase === "ENDED" && (
-                          <motion.div
-                            key="action_ended"
-                            initial={{ opacity: 0, scale: 0.98 }}
-                            animate={{ opacity: 1, scale: 1 }}
-                            exit={{ opacity: 0, scale: 0.98 }}
-                            className="w-full max-w-md flex flex-col items-center gap-4 text-center pb-2"
-                          >
-                            {gameState.participants.some(p => p.uid === user.uid) ? (
-                              <div className="space-y-4 w-full">
-                                {gameState.winners.includes(user.uid) ? (
-                                  <div className="p-6 bg-emerald-950/25 border border-emerald-500/25 rounded-3xl flex flex-col items-center gap-3 shadow-xl shadow-emerald-950/20">
-                                    <div className="w-14 h-14 bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 rounded-full flex items-center justify-center shadow-md">
-                                      <Trophy className="w-7 h-7" />
-                                    </div>
-                                    <div>
-                                      <h3 className="text-2xl font-black text-emerald-400 uppercase tracking-tight">
-                                        VICTORY! DOUBLED INR
-                                      </h3>
-                                      <p className="text-slate-300 text-xs max-w-xs leading-relaxed mt-1 mx-auto font-medium">
-                                        Awesome speed clicks! You finished in the upper 50% speed bracket of active participants.
-                                      </p>
-                                    </div>
-                                    <div className="bg-[#10191c] px-6 py-3 rounded-2xl border border-emerald-500/25 font-mono text-emerald-300 text-base font-bold tracking-tight">
-                                      +₹{gameState.participants.find(p => p.uid === user.uid) ? ((gameState.participants.find(p => p.uid === user.uid)?.betAmount || 0) * 2) : "0"} credited
-                                    </div>
-                                  </div>
-                                ) : (
-                                  <div className="p-6 bg-rose-950/20 border border-rose-500/20 rounded-3xl flex flex-col items-center gap-3 shadow-xl">
-                                    <div className="w-14 h-14 bg-rose-500/10 text-rose-400 border border-rose-500/20 rounded-full flex items-center justify-center">
-                                      <ShieldAlert className="w-7 h-7" />
-                                    </div>
-                                    <div>
-                                      <h3 className="text-2xl font-black text-rose-500 uppercase tracking-tight">
-                                        ELIMINATED
-                                      </h3>
-                                      <p className="text-slate-300 text-xs max-w-xs leading-relaxed mt-1 mx-auto font-medium">
-                                        You finished in the bottom 50% speed bracket. Try again next round to double up!
-                                      </p>
-                                    </div>
-                                    <div className="bg-[#1f121d] px-6 py-2 rounded-2xl border border-rose-500/20 font-mono text-rose-400 text-xs font-bold uppercase tracking-wider">
-                                      Loss Settled
-                                    </div>
-                                  </div>
-                                )}
-                              </div>
-                            ) : (
-                              <div className="p-6 bg-[#121428]/80 border border-[#202242] rounded-3xl flex flex-col items-center gap-3 w-full">
-                                <span className="w-12 h-12 bg-indigo-950/35 text-indigo-400 rounded-full flex items-center justify-center">
-                                  <Sparkles className="w-6 h-6 animate-pulse" />
-                                </span>
-                                <div className="text-center">
-                                  <span className="text-[10px] text-slate-400 uppercase font-mono tracking-widest font-extrabold">RESOLVING ROUND</span>
-                                  <h4 className="text-[#9ea3cb] font-bold text-sm mt-1">Stakes resolving with database...</h4>
-                                </div>
-                                <p className="text-xs text-slate-400 leading-relaxed max-w-xs px-2">
-                                  Game scores are auditing. Balances are updating instantly on the cloud databases.
-                                </p>
-                              </div>
-                            )}
-
-                            {/* COMPACT DYNAMIC SCOREBOARD ELEMENT */}
-                            {gameState.participants.length > 0 && (
-                              <div className="bg-[#0c0d1b]/95 border border-[#1e2040] p-4 rounded-3xl w-full text-left space-y-3.5 shadow-2xl">
-                                <div className="flex items-center justify-between border-b border-[#202242] pb-2.5">
-                                  <span className="text-[10px] text-slate-300 font-mono uppercase tracking-widest font-bold">🎯 ROUND SCOREBOARD</span>
-                                  <span className="text-[9px] bg-brand-purple/20 text-indigo-300 font-mono border border-brand-purple/40 px-2.5 py-1 rounded-full uppercase font-bold tracking-wide">
-                                    Top 50% Winners
-                                  </span>
-                                </div>
-                                <div className="space-y-2 max-h-[180px] overflow-y-auto custom-scroll pr-1">
-                                  {gameState.participants.map((player, idx) => {
-                                    const isWinner = gameState.winners.includes(player.uid);
-                                    const isMe = player.uid === user.uid;
-                                    return (
-                                      <div
-                                        key={player.uid}
-                                        className={`flex items-center justify-between p-2.5 rounded-xl transition-all duration-150 ${
-                                          isMe
-                                            ? "bg-brand-purple/15 border border-brand-purple/40"
-                                            : "bg-[#111224] border border-[#1a1c38]"
-                                        }`}
-                                      >
-                                        <div className="flex items-center gap-2.5 min-w-0">
-                                          <span className="font-mono text-xs font-bold text-[#5e6188] w-4 text-center">
-                                            #{idx + 1}
-                                          </span>
-                                          <img
-                                            src={player.photoURL}
-                                            alt={player.displayName}
-                                            className="w-7 h-7 rounded-full border border-[#202242] shrink-0 object-cover"
-                                          />
-                                          <div className="truncate">
-                                            <div className="text-xs font-bold text-slate-100 flex items-center gap-1.5 font-sans truncate">
-                                              <span className="truncate max-w-[120px]">{player.displayName}</span>
-                                              {isMe && (
-                                                <span className="text-[7px] font-mono bg-brand-purple/30 text-indigo-300 border border-brand-purple/45 px-1 rounded uppercase font-extrabold tracking-wider">
-                                                  YOU
-                                                </span>
-                                              )}
-                                            </div>
-                                            <span className="text-[9.5px] text-slate-400 font-mono">
-                                              Score: <strong className="text-white font-mono">{player.score}</strong>
-                                            </span>
-                                          </div>
-                                        </div>
-
-                                        <div>
-                                          {isWinner ? (
-                                            <span className="text-[9px] font-mono font-black uppercase bg-emerald-500/10 text-emerald-400 border border-emerald-500/25 px-2.5 py-1 rounded-lg flex items-center gap-1 shadow-md">
-                                              <Trophy className="w-3 h-3" /> +₹{player.payout} (WIN)
-                                            </span>
-                                          ) : (
-                                            <span className="text-[9px] font-mono font-bold uppercase bg-rose-500/5 text-rose-400 border border-rose-500/10 px-2.5 py-1 rounded-lg">
-                                              ☠️ LOSE
-                                            </span>
-                                          )}
-                                        </div>
-                                      </div>
-                                    );
-                                  })}
-                                </div>
-                              </div>
-                            )}
-                          </motion.div>
-                        )}
-                      </AnimatePresence>
-                    </div>
-
-                    {/* STATUS INDICATORS (Pure security markers matching premium reference layout) */}
-                    <div className="w-full border-t border-[#181a33]/60 pt-4 flex flex-col md:flex-row items-center justify-between text-[10px] text-slate-500 font-mono gap-3 uppercase tracking-widest mt-2 relative z-10">
-                      <div className="flex items-center gap-1.5 font-bold">
-                        <span className="w-2 h-2 bg-emerald-500 rounded-full shrink-0" />
-                        GATEWAY: <span className="text-slate-300">SECURE SHELL SCANNED</span>
-                      </div>
-                      <div className="flex items-center gap-1.5 font-bold">
-                        <span className="w-2 h-2 bg-indigo-500 rounded-full shrink-0" />
-                        NET STATUS: <span className="text-brand-purple">ONLINE REDIRECTS OK</span>
-                      </div>
-                    </div>
-
-                  </div>
-                </div>
-              </section>
-
-              {/* LOBBYISTS & HISTORICAL INSIGHTS PANEL (Takes remaining 5 columns on desktop) */}
-              <section className={`lg:col-span-5 flex flex-col gap-4 ${mobileTab === "LOBBY" ? "block" : "hidden lg:flex"}`}>
-                
-                {/* ACTIVE CONTESTANTS LOBBY GRID */}
-                <div className="bg-[#0b0c16] border border-[#1a1c38] rounded-3xl p-5 shadow-xl flex flex-col flex-1 min-h-[340px]">
-                  <div className="flex items-center justify-between border-b border-[#181a33] pb-3.5 mb-4">
-                    <div className="flex items-center gap-2">
-                      <ListOrdered className="w-5 h-5 text-brand-purple" />
-                      <h3 className="font-extrabold text-sm text-white tracking-wide uppercase font-sans">Active Lobbyists</h3>
-                    </div>
-                    <span className="text-[9px] font-mono font-bold bg-[#151730] px-2.5 py-1 text-indigo-300 border border-[#23274e] rounded-full uppercase tracking-wider">
-                      {totalCount} Active
-                    </span>
-                  </div>
-
-                  {/* HIGH-CONTRAST CONTESTANTS LISTING */}
-                  <div className="flex-1 overflow-y-auto max-h-[350px] space-y-2 pr-1 custom-scroll">
-                    {totalRoundScoreList.length > 0 ? (
-                      totalRoundScoreList.map((participant, index) => {
-                        const isMe = participant.uid === user.uid;
-                        const isWinnerSlot = index < targetWinnersLimit;
-                        
-                        return (
-                          <div
-                            key={participant.uid}
-                            className={`p-3 rounded-2xl flex items-center justify-between border transition-all duration-150 ${
-                              isMe 
-                                ? "bg-brand-purple/20 border-brand-purple/50 shadow-md shadow-brand-purple/5" 
-                                : "bg-[#111224] border-[#1c1e38] hover:border-[#2b2e56]"
-                            }`}
-                          >
-                            <div className="flex items-center gap-3">
-                              <span className="font-mono text-xs font-bold text-slate-500 w-5 text-center">
-                                #{index + 1}
-                              </span>
-                              
-                              <img
-                                src={participant.photoURL}
-                                alt={participant.displayName}
-                                className="w-9 h-9 rounded-full object-cover shrink-0 border border-[#202242]"
-                              />
-                              
-                              <div>
-                                <div className="font-bold text-slate-100 flex items-center gap-1.5 text-xs font-sans">
-                                  {participant.displayName}
-                                  {isMe && (
-                                    <span className="text-[8px] bg-brand-purple/30 text-indigo-300 border border-brand-purple/40 px-1.5 py-0.5 rounded font-mono uppercase font-extrabold tracking-widest">
-                                      You
-                                    </span>
-                                  )}
-                                </div>
-                                <span className="text-[10px] text-slate-400 font-mono">
-                                  Bet Registered: <strong className="text-indigo-400 font-mono">₹{participant.betAmount}</strong>
-                                </span>
-                              </div>
-                            </div>
-
-                            <div className="text-right flex flex-col items-end">
-                              <span className="font-mono font-black text-sm text-white">
-                                {participant.score} <span className="text-[9px] text-[#5c6095] font-normal font-sans tracking-wide">TAP</span>
-                              </span>
-                              
-                              {gameState?.phase !== "BETTING" && (
-                                <span className={`text-[9px] font-bold uppercase tracking-wider mt-0.5 ${
-                                  isWinnerSlot ? "text-emerald-400" : "text-rose-500 animate-pulse"
-                                }`}>
-                                  {isWinnerSlot ? "★ DOUBLE" : "ELIMINATED"}
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                        );
-                      })
-                    ) : (
-                      <div className="flex flex-col items-center justify-center py-12 text-center space-y-3 text-slate-500">
-                        <div className="w-12 h-12 rounded-full border border-slate-800 flex items-center justify-center text-slate-600 bg-slate-900/40">
-                          <Coins className="w-6 h-6 stroke-[1.2]" />
-                        </div>
-                        <div>
-                          <p className="text-xs font-bold text-slate-400">Multiplayer Pool is Empty</p>
-                          <p className="text-[10px] text-slate-500 px-4 mt-1">
-                            Lock in your wager amount above to initialize this round’s live esports bracket!
-                          </p>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* CRITICAL 50% BOUNDARY LINE MARKER & EXPLANATION LABEL (New users understand this rule immediately now!) */}
-                  {totalCount > 1 && gameState?.phase !== "BETTING" && (
-                    <div className="mt-3.5 border-t border-dashed border-[#23264c] pt-3.5 space-y-1.5">
-                      <div className="text-[9px] text-slate-500 font-mono flex items-center justify-between uppercase font-bold tracking-widest">
-                        <span className="text-emerald-400 flex items-center gap-1">💰 Top 50% = 2x back</span>
-                        <span className="text-rose-400 flex items-center gap-1">Bottom 50% = 0x back ☠️</span>
-                      </div>
-                      <p className="text-[10px] text-slate-400 leading-relaxed font-sans">
-                        Players above index <strong className="text-indigo-300">#{targetWinnersLimit}</strong> are in the winning zone. Redline recalculates in real-time as users click.
-                      </p>
-                    </div>
-                  )}
-                </div>
-
-                {/* USER PROGRESS / HISTORICAL NET EARNINGS */}
-                <div className="bg-[#0b0c16] border border-[#1a1c38] rounded-3xl p-5 shadow-xl space-y-4 shrink-0">
-                  <div className="flex items-center gap-2 border-b border-[#181a33] pb-3">
-                    <Activity className="w-4 h-4 text-brand-purple" />
-                    <h3 className="font-extrabold text-xs text-white tracking-wide uppercase font-sans">Lobby Activity Graph</h3>
-                  </div>
-
-                  {/* Wins counter grids */}
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <div className="bg-[#101224] border border-[#1b1d3d] p-3 rounded-2xl">
-                      <span className="text-[9px] text-slate-500 font-mono uppercase tracking-wider block">Total Net Winnings</span>
-                      <span className={`text-base font-black font-mono block mt-1 ${
-                        (userDb.totalWinnings || 0) >= 0 ? "text-emerald-400" : "text-rose-400"
-                      }`}>
-                        {(userDb.totalWinnings || 0) >= 0 ? "+" : ""}₹{userDb.totalWinnings.toLocaleString("en-IN")}
-                      </span>
-                    </div>
-                    <div className="bg-[#101224] border border-[#1b1d3d] p-3 rounded-2xl">
-                      <span className="text-[9px] text-slate-500 font-mono uppercase tracking-wider block">Matches Win Ratio</span>
-                      <span className="text-base font-black text-white font-mono block mt-1">
-                        {Math.round(((userDb.betsWon || 0) / Math.max((userDb.betsWon || 0) + (userDb.betsLost || 0), 1)) * 100)}%
-                        <span className="text-[10px] text-slate-400 font-normal ml-1 font-sans">({userDb.betsWon}W)</span>
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* POOLS GRAPHING AREA */}
-                  <div className="h-28 w-full bg-[#101224]/50 border border-[#1c1e38] rounded-2xl overflow-hidden flex flex-col justify-between pt-3">
-                    <ResponsiveContainer width="100%" height="95%">
-                      <AreaChart
-                        data={recentPrizePools.length > 0 ? recentPrizePools : defaultChartData}
-                        margin={{ top: 5, right: 10, left: -25, bottom: 0 }}
-                      >
-                        <XAxis dataKey="time" stroke="#475569" fontSize={8} tickLine={false} />
-                        <YAxis stroke="#475569" fontSize={8} tickLine={false} />
-                        <Tooltip 
-                          contentStyle={{ backgroundColor: "#0b0c16", borderColor: "#202242", borderRadius: "10px", fontSize: "10px" }}
-                          labelStyle={{ color: "#94a3b8" }}
-                        />
-                        <defs>
-                          <linearGradient id="colorPresetWinner" x1="0" y1="0" x2="0" y2="1">
-                            <stop offset="5%" stopColor="#8b5cf6" stopOpacity={0.3}/>
-                            <stop offset="95%" stopColor="#8b5cf6" stopOpacity={0.0}/>
-                          </linearGradient>
-                        </defs>
-                        <Area type="monotone" dataKey="participants" stroke="#8b5cf6" strokeWidth={2} fillOpacity={1} fill="url(#colorPresetWinner)" />
-                      </AreaChart>
-                    </ResponsiveContainer>
-                  </div>
-                </div>
-
-              </section>
-
-            </div>
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              transition={{ duration: 0.4 }}
+              className="text-center z-10 space-y-4 max-w-md p-8"
+            >
+              <div className="inline-flex p-4 rounded-full bg-indigo-950/25 border border-indigo-500/20 text-indigo-400 shadow-xl shadow-indigo-950/30 animate-pulse">
+                <Sparkles className="w-8 h-8" />
+              </div>
+              <div className="space-y-1.5">
+                <h2 className="text-xl font-bold tracking-wider text-white uppercase font-sans">
+                  READY FOR NEW CHALLENGES
+                </h2>
+                <p className="text-xs text-slate-400 font-medium leading-relaxed max-w-sm mx-auto">
+                  Play Arena and Lobby Stats have been successfully cleared. Prepare yours with fresh interactive game modules!
+                </p>
+              </div>
+            </motion.div>
           </main>
 
           {/* Razorpay Deposit Popup wrapper */}
