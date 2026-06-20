@@ -662,9 +662,12 @@ export default function App() {
             key="splash_screen"
             exit={{ opacity: 0, scale: 1.02, filter: "blur(20px)" }}
             transition={{ duration: 0.7, ease: "easeInOut" }}
-            className="absolute inset-0 bg-[#07080f] flex flex-col items-center justify-center z-50 text-center px-4"
+            className="absolute inset-0 bg-[#07080f] flex flex-col items-center justify-center z-50 text-center px-4 overflow-hidden"
           >
-            <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,rgba(139,92,246,0.12)_0%,transparent_70%)] pointer-events-none" />
+            {/* Premium matching brand background gradients */}
+            <div className="absolute top-0 inset-x-0 h-[65%] bg-gradient-to-b from-brand-purple/15 via-brand-accent/5 to-transparent pointer-events-none" />
+            <div className="absolute top-[-10%] left-1/2 -translate-x-1/2 w-[120%] aspect-square rounded-full bg-[radial-gradient(circle_at_center,rgba(139,92,246,0.25)_0%,rgba(99,102,241,0.05)_40%,transparent_75%)] blur-3xl pointer-events-none" />
+            <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,rgba(139,92,246,0.15)_0%,transparent_75%)] pointer-events-none" />
             
             <motion.div
               initial={{ filter: "blur(18px)", opacity: 0, scale: 0.94 }}
@@ -788,7 +791,7 @@ export default function App() {
                   {/* Google Authenticator - styled precisely like the solid action button matching Zentra with a premium purple theme */}
                   <button
                     onClick={handleGoogleLogin}
-                    className="w-full bg-brand-purple hover:bg-[#7c3aed] text-white font-bold py-4 px-6 rounded-2xl flex items-center justify-center gap-3.5 transition-all active:scale-[0.98] shadow-xl shadow-brand-purple/20 cursor-pointer text-sm font-sans"
+                    className="w-full bg-gradient-to-r from-brand-purple via-brand-purple/95 to-brand-accent hover:from-brand-accent hover:to-brand-purple text-white font-bold py-4 px-6 rounded-2xl flex items-center justify-center gap-3.5 transition-all duration-300 active:scale-[0.98] shadow-lg shadow-brand-purple/30 border border-white/10 hover:border-white/20 hover:shadow-brand-accent/30 cursor-pointer text-sm font-sans relative overflow-hidden"
                   >
                     <svg className="w-4.5 h-4.5 shrink-0 fill-current text-white" viewBox="0 0 24 24">
                       <path
@@ -835,7 +838,7 @@ export default function App() {
                 <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#10b981] opacity-75"></span>
                 <span className="relative inline-flex rounded-full h-2 w-2 bg-[#10b981]"></span>
               </span>
-              <span>Welcome to SLOP! Your <span className="text-amber-400 font-bold bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/20 mr-1 ml-0.5 shadow-sm font-mono">₹500 BONUS</span> is active. Play & rule the live arena!</span>
+              <span>Welcome to SLOP! Your <span className="text-amber-400 font-bold bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/20 mr-1 ml-0.5 shadow-sm font-mono">₹500 BONUS</span> is active.</span>
             </span>
           </div>
 
