@@ -1,0 +1,90 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "User account wallet balance and game streak metrics",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Unique identifier of the player"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name of the user"
+        },
+        "photoURL": {
+          "type": "string",
+          "description": "Avatar image url"
+        },
+        "email": {
+          "type": "string",
+          "description": "User email address"
+        },
+        "walletBalance": {
+          "type": "number",
+          "description": "Current wallet chips of the user in INR"
+        },
+        "betsWon": {
+          "type": "number",
+          "description": "Total bets successfully won"
+        },
+        "betsLost": {
+          "type": "number",
+          "description": "Total bets lost"
+        },
+        "totalWinnings": {
+          "type": "number",
+          "description": "Total net winnings accumulated in INR"
+        }
+      },
+      "required": ["uid", "displayName", "photoURL", "email", "walletBalance", "betsWon", "betsLost", "totalWinnings"]
+    },
+    "GameState": {
+      "title": "GameState",
+      "description": "Active state of the current live multiplayer lobby",
+      "type": "object",
+      "properties": {
+        "roundId": {
+          "type": "string",
+          "description": "Identifies the current round instance"
+        },
+        "phase": {
+          "type": "string",
+          "description": "Active cycle state: BETTING, PLAYING, or ENDED"
+        },
+        "timeLeft": {
+          "type": "number",
+          "description": "Remaining seconds of the current phase"
+        },
+        "prizePool": {
+          "type": "number",
+          "description": "Total chips pooled in current round"
+        },
+        "participants": {
+          "type": "array",
+          "description": "Active users and bots participating"
+        },
+        "winners": {
+          "type": "array",
+          "description": "List of winning user/bot IDs"
+        },
+        "losers": {
+          "type": "array",
+          "description": "List of losing user/bot IDs"
+        }
+      },
+      "required": ["roundId", "phase", "timeLeft", "prizePool", "participants", "winners", "losers"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "User",
+      "description": "User data collection for keeping chips and bet counts"
+    },
+    "/game_state/{documentId}": {
+      "schema": "GameState",
+      "description": "Live game coordination state accessed by server and users"
+    }
+  }
+}
